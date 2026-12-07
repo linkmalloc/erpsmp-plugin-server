@@ -164,6 +164,7 @@ public class CustomScoreboard extends JavaPlugin implements Listener, CommandExe
 
     // Combat tag system
     private final HashMap<UUID, Integer> combatTagTicks = new HashMap<>();
+    private final HashMap<UUID, BlockFace> lastEchoClickFace = new HashMap<>();
     private final HashMap<UUID, UUID> lastCombatAttacker = new HashMap<>();
     private final java.util.List<BountyEntry> bounties = new java.util.ArrayList<>();
     private final HashMap<UUID, Long> bountyPaidTotalMap = new HashMap<>();
@@ -6546,6 +6547,45 @@ public class CustomScoreboard extends JavaPlugin implements Listener, CommandExe
                     breakingCustom = false;
                 }
             }
+        } else if (customItem.equals("echo_pickaxe") || customItem.equals("echo_shovel") || customItem.equals("echo_axe")) {
+            if (customItem.equals("echo_axe")) {
+                String name = block.getType().name();
+                if (!name.contains("LOG") && !name.contains("WOOD") && !name.contains("STEM") && !name.contains("HYPHAE")) {
+                    checkAndTrackMinedOre(player, block);
+                    return;
+                }
+            }
+            if (isBlockProtectedFromEcho(player, block)) {
+                event.setCancelled(true);
+                player.sendMessage(Component.text("❌ You cannot break blocks here!", NamedTextColor.RED));
+                return;
+            }
+            event.setCancelled(true);
+            if (player.getGameMode() != GameMode.CREATIVE && tool.getItemMeta() instanceof org.bukkit.inventory.meta.Damageable toolMeta) {
+                int unbreakingLevel = tool.getEnchantmentLevel(org.bukkit.enchantments.Enchantment.UNBREAKING);
+                if (random.nextInt(unbreakingLevel + 1) == 0) {
+                    toolMeta.setDamage(toolMeta.getDamage() + 1);
+                    tool.setItemMeta(toolMeta);
+                    if (toolMeta.getDamage() >= tool.getType().getMaxDurability()) {
+                        player.getInventory().setItemInMainHand(null);
+                        player.getWorld().playSound(player.getLocation(), Sound.ENTITY_ITEM_BREAK, 1.0f, 1.0f);
+                    }
+                }
+            }
+            BlockFace face = lastEchoClickFace.getOrDefault(player.getUniqueId(), player.getTargetBlockFace(6));
+            breakingCustom = true;
+            try {
+                if (customItem.equals("echo_pickaxe")) {
+                    handleEchoPickaxeBreak(player, block, tool, face);
+                } else if (customItem.equals("echo_shovel")) {
+                    handleEchoShovelBreak(player, block, tool, face);
+                } else {
+                    handleEchoAxeBreak(player, block, tool);
+                }
+            } finally {
+                breakingCustom = false;
+            }
+            return;
         }
         if (!event.isCancelled()) {
             checkAndTrackMinedOre(player, block);
@@ -14396,24 +14436,7 @@ public class CustomScoreboard extends JavaPlugin implements Listener, CommandExe
                 ItemMeta meta = item.getItemMeta();
                 String customItem = meta.getPersistentDataContainer().get(new NamespacedKey(this, "custom_item"), PersistentDataType.STRING);
                 if (customItem != null && (customItem.equals("echo_pickaxe") || customItem.equals("echo_shovel") || customItem.equals("echo_axe"))) {
-                    Player player = event.getPlayer();
-                    if (customItem.equals("echo_axe")) {
-                        String name = block.getType().name();
-                        if (!name.contains("LOG") && !name.contains("WOOD") && !name.contains("STEM") && !name.contains("HYPHAE")) {
-                            return;
-                        }
-                    }
-                    if (event.useInteractedBlock() == org.bukkit.event.Event.Result.DENY || isBlockProtectedFromEcho(player, block)) {
-                        event.setCancelled(true);
-                        player.sendMessage(Component.text("❌ You cannot break blocks here!", NamedTextColor.RED));
-                        return;
-                    }
-                    if (block.getType() == Material.BEDROCK || block.getType() == Material.BARRIER || block.getType().isAir()) {
-                        return;
-                    }
-                    event.setCancelled(true);
-                    startEchoToolBreakAnimation(player, block, item, customItem, event.getBlockFace());
-                    return;
+                    lastEchoClickFace.put(event.getPlayer().getUniqueId(), event.getBlockFace());
                 }
             }
         }
