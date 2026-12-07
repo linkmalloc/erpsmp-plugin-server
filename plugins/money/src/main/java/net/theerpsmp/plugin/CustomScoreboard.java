@@ -10571,129 +10571,6 @@ public class CustomScoreboard extends JavaPlugin implements Listener, CommandExe
         ItemStack pane = createGuiItem(Material.GRAY_STAINED_GLASS_PANE, " ", NamedTextColor.GRAY);
         for (int i = 45; i < 54; i++) {
             inv.setItem(i, pane);
-        }
-
-        inv.setItem(49, createGuiItem(Material.OAK_SIGN, "Withdraw Money", NamedTextColor.GOLD, "Click to withdraw Erpies or Derpies"));
-        inv.setItem(53, createGuiItem(Material.ARROW, "Back to Bank", NamedTextColor.YELLOW, "Click to go back"));
-
-        player.openInventory(inv);
-    }
-
-    private void openDepositOptionsGui(Player player) {
-        Inventory inv = Bukkit.createInventory(null, 27, Component.text("Deposit Options"));
-        ItemStack pane = createGuiItem(Material.GRAY_STAINED_GLASS_PANE, " ", NamedTextColor.GRAY);
-        for (int i = 0; i < 27; i++) {
-            inv.setItem(i, pane);
-        }
-        inv.setItem(11, createGuiItem(Material.CHEST, "Deposit Items", NamedTextColor.GREEN, "Click to deposit items"));
-        inv.setItem(15, createGuiItem(Material.OAK_SIGN, "Deposit Money", NamedTextColor.GOLD, "Click to deposit Erpies/Derpies"));
-        player.openInventory(inv);
-    }
-
-    private void openWithdrawOptionsGui(Player player) {
-        UUID uuid = player.getUniqueId();
-        openedWithdrawViaCommand.add(uuid);
-        Inventory inv = Bukkit.createInventory(null, 27, Component.text("Withdraw Options"));
-        ItemStack pane = createGuiItem(Material.GRAY_STAINED_GLASS_PANE, " ", NamedTextColor.GRAY);
-        for (int i = 0; i < 27; i++) {
-            inv.setItem(i, pane);
-        }
-        inv.setItem(11, createGuiItem(Material.ENDER_CHEST, "Withdraw Items", NamedTextColor.AQUA, "Click to withdraw items"));
-        inv.setItem(15, createGuiItem(Material.GOLD_INGOT, "Withdraw Money", NamedTextColor.GOLD, "Click to withdraw money"));
-        player.openInventory(inv);
-    }
-
-    private void openWithdrawMoneyGui(Player player) {
-        UUID uuid = player.getUniqueId();
-        applyInterest(uuid);
-        Inventory inv = Bukkit.createInventory(null, 27, Component.text("Withdraw Money Options"));
-        ItemStack pane = createGuiItem(Material.GRAY_STAINED_GLASS_PANE, " ", NamedTextColor.GRAY);
-        for (int i = 0; i < 27; i++) {
-            inv.setItem(i, pane);
-        }
-        long erpies = bankErpiesMap.getOrDefault(uuid, 0L);
-        long derpies = bankDerpiesMap.getOrDefault(uuid, 0L);
-
-        inv.setItem(11, createGuiItem(Material.GOLD_BLOCK, "Withdraw Erpies", NamedTextColor.GOLD, "Deposited: " + erpies + " Erpies", "Click to withdraw"));
-        inv.setItem(13, createGuiItem(Material.DIAMOND_BLOCK, "Withdraw Derpies", NamedTextColor.AQUA, "Deposited: " + derpies + " Derpies", "Click to withdraw"));
-        inv.setItem(15, createGuiItem(Material.ARROW, "Back to Withdraw Menu", NamedTextColor.YELLOW, "Click to go back"));
-        player.openInventory(inv);
-    }
-
-    private void openMobGeneratorTypeSelectionGui(Player player, Location loc) {
-        activeMobGeneratorSetup.put(player.getUniqueId(), loc);
-        Inventory inv = Bukkit.createInventory(null, 9, Component.text("Choose Spawner Type"));
-        ItemStack border = createGuiItem(Material.GRAY_STAINED_GLASS_PANE, " ", NamedTextColor.GRAY);
-        inv.setItem(0, border);
-        inv.setItem(1, createGuiItem(Material.ROTTEN_FLESH, "Zombie", NamedTextColor.DARK_GREEN, "Spawns rotten flesh", "Generates 2,000 Erpies/hr", "Click to select Zombie"));
-        inv.setItem(2, createGuiItem(Material.BONE, "Skeleton", NamedTextColor.WHITE, "Spawns bones", "Generates 2,000 Erpies/hr", "Click to select Skeleton"));
-        inv.setItem(3, createGuiItem(Material.STRING, "Spider", NamedTextColor.RED, "Spawns string", "Generates 2,000 Erpies/hr", "Click to select Spider"));
-        inv.setItem(4, createGuiItem(Material.GUNPOWDER, "Creeper", NamedTextColor.GREEN, "Spawns gunpowder", "Generates 2,000 Erpies/hr", "Click to select Creeper"));
-        inv.setItem(5, createGuiItem(Material.POTION, "Witch", NamedTextColor.LIGHT_PURPLE, "Spawns potions", "Generates 2,000 Erpies/hr", "Click to select Witch"));
-        inv.setItem(6, createGuiItem(Material.IRON_BLOCK, "Iron Golem", NamedTextColor.GRAY, "Spawns iron ingots", "Generates 2,000 Erpies/hr", "Click to select Iron Golem"));
-        inv.setItem(7, createGuiItem(Material.CARVED_PUMPKIN, "Snow Golem", NamedTextColor.AQUA, "Spawns snowballs", "Generates 2,000 Erpies/hr", "Click to select Snow Golem"));
-        inv.setItem(8, border);
-        player.openInventory(inv);
-    }
-
-    private ItemStack createMobGeneratorItem() {
-        ItemStack item = new ItemStack(Material.SPAWNER);
-        ItemMeta meta = item.getItemMeta();
-        if (meta != null) {
-            meta.displayName(Component.text("Mob Generator", NamedTextColor.RED, net.kyori.adventure.text.format.TextDecoration.BOLD));
-            meta.getPersistentDataContainer().set(new NamespacedKey(this, "custom_item"), PersistentDataType.STRING, "mob_generator");
-            item.setItemMeta(meta);
-        }
-        return item;
-    }
-
-    private int getRankWeight(UUID uuid) {
-        if (hasErpProMaxMap.getOrDefault(uuid, false)) return 4;
-        if (hasErpProMap.getOrDefault(uuid, false)) return 3;
-        if (hasErpPlusMap.getOrDefault(uuid, false)) return 2;
-        if (hasVipMap.getOrDefault(uuid, false)) return 1;
-        return 0;
-    }
-
-    private int getRankWeightByName(String rankName) {
-        if (rankName == null) return 0;
-        String r = rankName.toLowerCase().trim().replace(" ", "");
-        if (r.equals("e+pm") || r.equals("e+++") || r.equals("erp+++") || r.equals("erppromax") || r.equals("erp+promax") || r.equals("erpiepromaxx") || r.equals("erppromaxx")) return 4;
-        if (r.equals("e+p") || r.equals("e++") || r.equals("erp++") || r.equals("erppro") || r.equals("erp+pro") || r.equals("erpiepro")) return 3;
-        if (r.equals("e+") || r.equals("e") || r.equals("erp+") || r.equals("erpplus") || r.equals("erp+plus") || r.equals("erp") || r.equals("erpie")) return 2;
-        if (r.equals("vip")) return 1;
-        return 0;
-    }
-
-    private ItemStack createGuiItem(Material material, String name, NamedTextColor color, String... descriptionLines) {
-        ItemStack item = new ItemStack(material);
-        ItemMeta meta = item.getItemMeta();
-        if (meta != null) {
-            meta.displayName(Component.text(name, color));
-            List<Component> lore = new java.util.ArrayList<>();
-            for (String line : descriptionLines) {
-                if (line.startsWith("§a")) {
-                    lore.add(Component.text(line.substring(2), NamedTextColor.GREEN));
-                } else if (line.startsWith("§c")) {
-                    lore.add(Component.text(line.substring(2), NamedTextColor.RED));
-                } else {
-                    lore.add(Component.text(line, NamedTextColor.DARK_GRAY));
-                }
-            }
-            meta.lore(lore);
-            item.setItemMeta(meta);
-        }
-        return item;
-    }
-
-    // --- Order Board ---
-    private void openOrdersGui(Player player, String query) {
-        Inventory inv = Bukkit.createInventory(null, 54, Component.text("Order Board"));
-        int slot = 0;
-        UUID uuid = player.getUniqueId();
-        orderBoardSearchQuery.put(uuid, query);
-        for (OrderRequest order : orders) {
-            Material mat = Material.matchMaterial(order.itemName);
             if (mat == null) mat = Material.PAPER;
             if (query != null && !order.itemName.toLowerCase().contains(query.toLowerCase()) && !formatItemDisplayName(mat).toLowerCase().contains(query.toLowerCase())) continue;
 
@@ -14389,6 +14266,35 @@ public class CustomScoreboard extends JavaPlugin implements Listener, CommandExe
             }
         }
 
+        if (event.getAction() == Action.LEFT_CLICK_BLOCK) {
+            Block block = event.getClickedBlock();
+            ItemStack item = event.getItem();
+            if (block != null && item != null && item.hasItemMeta() && event.getHand() == org.bukkit.inventory.EquipmentSlot.HAND) {
+                ItemMeta meta = item.getItemMeta();
+                String customItem = meta.getPersistentDataContainer().get(new NamespacedKey(this, "custom_item"), PersistentDataType.STRING);
+                if (customItem != null && (customItem.equals("echo_pickaxe") || customItem.equals("echo_shovel") || customItem.equals("echo_axe"))) {
+                    Player player = event.getPlayer();
+                    if (customItem.equals("echo_axe")) {
+                        String name = block.getType().name();
+                        if (!name.contains("LOG") && !name.contains("WOOD") && !name.contains("STEM") && !name.contains("HYPHAE")) {
+                            return;
+                        }
+                    }
+                    if (event.useInteractedBlock() == org.bukkit.event.Event.Result.DENY || isBlockProtectedFromEcho(player, block)) {
+                        event.setCancelled(true);
+                        player.sendMessage(Component.text("❌ You cannot break blocks here!", NamedTextColor.RED));
+                        return;
+                    }
+                    if (block.getType() == Material.BEDROCK || block.getType() == Material.BARRIER || block.getType().isAir()) {
+                        return;
+                    }
+                    event.setCancelled(true);
+                    startEchoToolBreakAnimation(player, block, item, customItem, event.getBlockFace());
+                    return;
+                }
+            }
+        }
+
         if (event.getAction() == Action.RIGHT_CLICK_BLOCK) {
             Block block = event.getClickedBlock();
             ItemStack itemInHand = event.getItem();
@@ -14436,35 +14342,6 @@ public class CustomScoreboard extends JavaPlugin implements Listener, CommandExe
                             player.playSound(player.getLocation(), org.bukkit.Sound.BLOCK_CHEST_OPEN, 0.5f, 1.0f);
                         }
                     }
-                    return;
-                }
-            }
-
-            ItemStack item = event.getItem();
-            if (block != null && item != null && item.hasItemMeta() && event.getHand() == org.bukkit.inventory.EquipmentSlot.HAND) {
-                ItemMeta meta = item.getItemMeta();
-                String customItem = meta.getPersistentDataContainer().get(new NamespacedKey(this, "custom_item"), PersistentDataType.STRING);
-                if (customItem != null && (customItem.equals("echo_pickaxe") || customItem.equals("echo_shovel") || customItem.equals("echo_axe"))) {
-                    Player player = event.getPlayer();
-                    if (!player.isSneaking() && isInteractableBlock(block)) {
-                        return;
-                    }
-                    if (customItem.equals("echo_axe")) {
-                        String name = block.getType().name();
-                        if (!name.contains("LOG") && !name.contains("WOOD") && !name.contains("STEM") && !name.contains("HYPHAE")) {
-                            return;
-                        }
-                    }
-                    if (event.useInteractedBlock() == org.bukkit.event.Event.Result.DENY || isBlockProtectedFromEcho(player, block)) {
-                        event.setCancelled(true);
-                        player.sendMessage(Component.text("❌ You cannot break blocks here!", NamedTextColor.RED));
-                        return;
-                    }
-                    if (block.getType() == Material.BEDROCK || block.getType() == Material.BARRIER || block.getType().isAir()) {
-                        return;
-                    }
-                    event.setCancelled(true);
-                    startEchoToolBreakAnimation(player, block, item, customItem, event.getBlockFace());
                     return;
                 }
             }
