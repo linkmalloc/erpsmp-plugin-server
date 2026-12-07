@@ -164,6 +164,34 @@ public class CustomScoreboard extends JavaPlugin implements Listener, CommandExe
 
     // Combat tag system
     private final HashMap<UUID, Integer> combatTagTicks = new HashMap<>();
+    private final HashMap<UUID, UUID> lastCombatAttacker = new HashMap<>();
+    private final java.util.List<BountyEntry> bounties = new java.util.ArrayList<>();
+    private final HashMap<UUID, Long> bountyPaidTotalMap = new HashMap<>();
+    private final HashMap<UUID, UUID> pendingBountyTarget = new HashMap<>();
+    private final HashMap<UUID, String> pendingBountyTargetName = new HashMap<>();
+    private final HashMap<UUID, String> bountySearchQuery = new HashMap<>();
+    private final HashMap<UUID, java.util.List<UUID>> bountyBoardSlotTargets = new HashMap<>();
+    private final HashMap<UUID, java.util.List<UUID>> bountyPaidSlotTargets = new HashMap<>();
+
+    private static class BountyEntry {
+        UUID id;
+        UUID targetUuid;
+        String targetName;
+        UUID payerUuid;
+        String payerName;
+        long amount;
+        long createdAt;
+
+        BountyEntry(UUID id, UUID targetUuid, String targetName, UUID payerUuid, String payerName, long amount, long createdAt) {
+            this.id = id;
+            this.targetUuid = targetUuid;
+            this.targetName = targetName;
+            this.payerUuid = payerUuid;
+            this.payerName = payerName;
+            this.amount = amount;
+            this.createdAt = createdAt;
+        }
+    }
     private final java.util.Set<UUID> dualNightVisionPlayers = new java.util.HashSet<>();
 
     // Wand point selection system
@@ -550,7 +578,7 @@ public class CustomScoreboard extends JavaPlugin implements Listener, CommandExe
 
     private final Random random = new Random();
 
-    public enum SignAction { SEARCH, LIST_PRICE, SET_CRATE_PRICE, ORDER_ITEM, ORDER_PRICE, TEAM_SEARCH, BANK_DEPOSIT, BANK_WITHDRAW, SET_COMMAND_CHEST, DUEL_PLAYER_SEARCH, HOME_SEARCH, HOME_RENAME, WITHDRAW_ERPIES_ONLY, WITHDRAW_DERPIES_ONLY, DEPOSIT_MONEY_ONLY, ORDER_QUANTITY, ORDER_SEARCH, ORDER_BOARD_SEARCH }
+    public enum SignAction { SEARCH, LIST_PRICE, SET_CRATE_PRICE, ORDER_ITEM, ORDER_PRICE, TEAM_SEARCH, BANK_DEPOSIT, BANK_WITHDRAW, SET_COMMAND_CHEST, DUEL_PLAYER_SEARCH, HOME_SEARCH, HOME_RENAME, WITHDRAW_ERPIES_ONLY, WITHDRAW_DERPIES_ONLY, DEPOSIT_MONEY_ONLY, ORDER_QUANTITY, ORDER_SEARCH, ORDER_BOARD_SEARCH, BOUNTY_SEARCH, BOUNTY_AMOUNT }
 
     public static class PendingSignInput {
         public final Location loc;
@@ -649,6 +677,7 @@ public class CustomScoreboard extends JavaPlugin implements Listener, CommandExe
         migrateYamlToDatabase();
         loadOrdersFromDatabase();
         loadAuctionsFromDatabase();
+        loadBountiesFromDatabase();
         getServer().getPluginManager().registerEvents(this, this);
         registerVaultEconomy();
 
@@ -746,6 +775,7 @@ public class CustomScoreboard extends JavaPlugin implements Listener, CommandExe
         if (getCommand("auction") != null) getCommand("auction").setExecutor(this);
         if (getCommand("orders") != null) getCommand("orders").setExecutor(this);
         if (getCommand("bh") != null) getCommand("bh").setExecutor(this);
+        if (getCommand("bounty") != null) getCommand("bounty").setExecutor(this);
         if (getCommand("rtp") != null) getCommand("rtp").setExecutor(this);
         if (getCommand("tpa") != null) getCommand("tpa").setExecutor(this);
         if (getCommand("tpahere") != null) getCommand("tpahere").setExecutor(this);
@@ -863,6 +893,7 @@ public class CustomScoreboard extends JavaPlugin implements Listener, CommandExe
                     if (player != null && player.isOnline()) {
                         player.sendActionBar(Component.text("Combat expired!", NamedTextColor.GREEN));
                     }
+                    lastCombatAttacker.remove(uuid);
                     iterator.remove();
                 }
             }
@@ -1337,6 +1368,19 @@ public class CustomScoreboard extends JavaPlugin implements Listener, CommandExe
                                  "itemData TEXT, " +
                                  "price INTEGER, " +
                                  "listedAt INTEGER" +
+                                 ");");
+                    stmt.execute("CREATE TABLE IF NOT EXISTS player_bounties (" +
+                                 "id TEXT PRIMARY KEY, " +
+                                 "targetUuid TEXT, " +
+                                 "targetName TEXT, " +
+                                 "payerUuid TEXT, " +
+                                 "payerName TEXT, " +
+                                 "amount INTEGER, " +
+                                 "createdAt INTEGER" +
+                                 ");");
+                    stmt.execute("CREATE TABLE IF NOT EXISTS bounty_stats (" +
+                                 "payerUuid TEXT PRIMARY KEY, " +
+                                 "totalPaid INTEGER" +
                                  ");");
             
                     getLogger().info("[Database] SQLite database initialized successfully.");
@@ -2598,6 +2642,7 @@ public class CustomScoreboard extends JavaPlugin implements Listener, CommandExe
         hiddenEntitiesMap.remove(uuid);
         openGenerator.remove(uuid);
         combatTagTicks.remove(uuid);
+        lastCombatAttacker.remove(uuid);
         duelQueue.remove(uuid);
         org.bukkit.scheduler.BukkitTask warpTask = pendingWarpTeleports.remove(uuid);
         if (warpTask != null) warpTask.cancel();
@@ -2777,7 +2822,25 @@ public class CustomScoreboard extends JavaPlugin implements Listener, CommandExe
             killer.sendMessage(Component.text("\ud83d\udc80 You got " + victim.getName() + "'s head!", NamedTextColor.YELLOW));
         }
 
+        // Claim active bounty ONLY if killed by another player or while in combat
+        UUID bountyClaimerUUID = null;
+        if (killer != null && !killer.getUniqueId().equals(victimUUID)) {
+            bountyClaimerUUID = killer.getUniqueId();
+        } else if (combatTagTicks.containsKey(victimUUID)) {
+            UUID lastAtt = lastCombatAttacker.get(victimUUID);
+            if (lastAtt != null && !lastAtt.equals(victimUUID)) {
+                bountyClaimerUUID = lastAtt;
+            }
+        }
+        if (bountyClaimerUUID != null) {
+            long totalBounty = getTotalBountyOn(victimUUID);
+            if (totalBounty > 0) {
+                claimBountiesOnVictim(victimUUID, victim.getName(), bountyClaimerUUID, totalBounty);
+            }
+        }
+
         combatTagTicks.remove(victimUUID);
+        lastCombatAttacker.remove(victimUUID);
     }
 
     private void broadcastLiveEvent(String cls, String icon, String text) {
@@ -3751,6 +3814,12 @@ public class CustomScoreboard extends JavaPlugin implements Listener, CommandExe
 
         if (command.getName().equalsIgnoreCase("bh")) {
             openBountyHunter(player);
+            return true;
+        }
+
+        if (command.getName().equalsIgnoreCase("bounty")) {
+            bountySearchQuery.remove(player.getUniqueId());
+            openBountyBoard(player, null);
             return true;
         }
 
@@ -6729,6 +6798,7 @@ public class CustomScoreboard extends JavaPlugin implements Listener, CommandExe
 
                 combatTagTicks.put(victimUUID, 20);
                 combatTagTicks.put(attackerUUID, 20);
+                lastCombatAttacker.put(victimUUID, attackerUUID);
 
                 victim.sendActionBar(Component.text("combat 20s", NamedTextColor.RED));
                 attacker.sendActionBar(Component.text("combat 20s", NamedTextColor.RED));
@@ -9031,6 +9101,94 @@ public class CustomScoreboard extends JavaPlugin implements Listener, CommandExe
                 else if (clicked.getType() == Material.END_STONE) dimension = "end";
             }
             if (dimension != null) performRtp(player, dimension);
+            return;
+        }
+
+        // 0.5 Bounty Board & Submenus
+        if (title.equals("Bounty Board")) {
+            event.setCancelled(true);
+            int rawSlot = event.getRawSlot();
+            if (rawSlot == 47) {
+                openSignInput(player, SignAction.BOUNTY_SEARCH, null, "Search Player");
+                return;
+            }
+            if (rawSlot == 49) {
+                openBountyStatsGui(player);
+                return;
+            }
+            if (rawSlot == 51) {
+                openBountyPaidGui(player);
+                return;
+            }
+            if (rawSlot >= 0 && rawSlot < 45) {
+                java.util.List<UUID> targets = bountyBoardSlotTargets.get(uuid);
+                if (targets != null && rawSlot < targets.size()) {
+                    UUID targetUuid = targets.get(rawSlot);
+                    String targetName = resolveBountyPlayerName(targetUuid);
+                    openBountyPlayerMenu(player, targetUuid, targetName);
+                }
+            }
+            return;
+        }
+
+        if (title.equals("Bounty - Stats")) {
+            event.setCancelled(true);
+            if (event.getRawSlot() == 22) {
+                openBountyBoard(player, bountySearchQuery.get(uuid));
+            }
+            return;
+        }
+
+        if (title.equals("Bounty - Paid")) {
+            event.setCancelled(true);
+            int rawSlot = event.getRawSlot();
+            if (rawSlot == 49) {
+                openBountyBoard(player, bountySearchQuery.get(uuid));
+                return;
+            }
+            if (rawSlot >= 0 && rawSlot < 45) {
+                java.util.List<UUID> targets = bountyPaidSlotTargets.get(uuid);
+                if (targets != null && rawSlot < targets.size()) {
+                    UUID targetUuid = targets.get(rawSlot);
+                    String targetName = resolveBountyPlayerName(targetUuid);
+                    openBountyManagePaidGui(player, targetUuid, targetName);
+                }
+            }
+            return;
+        }
+
+        if (title.equals("Bounty - Manage")) {
+            event.setCancelled(true);
+            int rawSlot = event.getRawSlot();
+            UUID targetUuid = pendingBountyTarget.get(uuid);
+            if (rawSlot == 11 && targetUuid != null) {
+                long refunded = refundPlayerBountyOnTarget(uuid, targetUuid);
+                if (refunded > 0) {
+                    player.sendMessage(Component.text("✅ Stopped your bounty on " + resolveBountyPlayerName(targetUuid) + " and refunded " + formatValue(refunded) + " Erpies.", NamedTextColor.GREEN));
+                } else {
+                    player.sendMessage(Component.text("❌ You no longer have an active bounty on this player.", NamedTextColor.RED));
+                }
+                openBountyPaidGui(player);
+                return;
+            }
+            if (rawSlot == 15) {
+                openBountyPaidGui(player);
+            }
+            return;
+        }
+
+        if (title.startsWith("Bounty - ")) {
+            event.setCancelled(true);
+            int rawSlot = event.getRawSlot();
+            UUID targetUuid = pendingBountyTarget.get(uuid);
+            String targetName = pendingBountyTargetName.getOrDefault(uuid, "Player");
+            if (rawSlot == 11 && targetUuid != null) {
+                openSignInput(player, SignAction.BOUNTY_AMOUNT, null, "Amount (e.g. 10m)");
+                return;
+            }
+            if (rawSlot == 15) {
+                openBountyBoard(player, bountySearchQuery.get(uuid));
+            }
             return;
         }
 
@@ -11578,6 +11736,31 @@ public class CustomScoreboard extends JavaPlugin implements Listener, CommandExe
                 pendingOrderSearchQuery.put(uuid, query.isEmpty() ? null : query);
                 pendingOrderPage.put(uuid, 0);
                 Bukkit.getScheduler().runTask(this, () -> openChooseItemFlow(player, 0, query.isEmpty() ? null : query));
+            } else if (pending.action == SignAction.BOUNTY_SEARCH) {
+                String query = input.trim();
+                if (query.isEmpty()) {
+                    bountySearchQuery.remove(uuid);
+                } else {
+                    bountySearchQuery.put(uuid, query);
+                }
+                Bukkit.getScheduler().runTask(this, () -> openBountyBoard(player, query.isEmpty() ? null : query));
+            } else if (pending.action == SignAction.BOUNTY_AMOUNT) {
+                UUID targetUuid = pendingBountyTarget.get(uuid);
+                String targetName = pendingBountyTargetName.getOrDefault(uuid, "Player");
+                if (targetUuid == null || input.isEmpty()) {
+                    player.sendMessage(Component.text("❌ Bounty placement cancelled.", NamedTextColor.RED));
+                } else {
+                    try {
+                        long amount = parseAmountWithSuffix(input);
+                        if (amount <= 0) {
+                            player.sendMessage(Component.text("❌ Bounty amount must be greater than 0!", NamedTextColor.RED));
+                        } else {
+                            Bukkit.getScheduler().runTask(this, () -> placeBountyOnPlayer(player, targetUuid, targetName, amount));
+                        }
+                    } catch (NumberFormatException e) {
+                        player.sendMessage(Component.text("❌ Invalid amount! Try e.g. 1, 500, 10k, 10m.", NamedTextColor.RED));
+                    }
+                }
             } else if (pending.action == SignAction.LIST_PRICE) {
                 if (input.isEmpty()) {
                     player.sendMessage(Component.text("❌ Listing cancelled. Item returned.", NamedTextColor.RED));
@@ -14526,6 +14709,7 @@ public class CustomScoreboard extends JavaPlugin implements Listener, CommandExe
                     UUID attackerUUID = attacker.getUniqueId();
                     combatTagTicks.put(victimUUID, 20);
                     combatTagTicks.put(attackerUUID, 20);
+                    lastCombatAttacker.put(victimUUID, attackerUUID);
                     victim.sendActionBar(Component.text("combat 20s", NamedTextColor.RED));
                     attacker.sendActionBar(Component.text("combat 20s", NamedTextColor.RED));
                 }
@@ -18161,6 +18345,364 @@ public class CustomScoreboard extends JavaPlugin implements Listener, CommandExe
                 }
             }, 3L);
         }
+    }
+
+    private void loadBountiesFromDatabase() {
+        synchronized (dbLock) {
+            bounties.clear();
+            bountyPaidTotalMap.clear();
+            try (Connection conn = getConnection()) {
+                if (conn == null) return;
+                try (Statement stmt = conn.createStatement();
+                     ResultSet rs = stmt.executeQuery("SELECT id, targetUuid, targetName, payerUuid, payerName, amount, createdAt FROM player_bounties")) {
+                    while (rs.next()) {
+                        try {
+                            bounties.add(new BountyEntry(
+                                UUID.fromString(rs.getString("id")),
+                                UUID.fromString(rs.getString("targetUuid")),
+                                rs.getString("targetName"),
+                                UUID.fromString(rs.getString("payerUuid")),
+                                rs.getString("payerName"),
+                                rs.getLong("amount"),
+                                rs.getLong("createdAt")
+                            ));
+                        } catch (Exception ignored) {}
+                    }
+                }
+                try (Statement stmt = conn.createStatement();
+                     ResultSet rs = stmt.executeQuery("SELECT payerUuid, totalPaid FROM bounty_stats")) {
+                    while (rs.next()) {
+                        try {
+                            bountyPaidTotalMap.put(UUID.fromString(rs.getString("payerUuid")), rs.getLong("totalPaid"));
+                        } catch (Exception ignored) {}
+                    }
+                }
+            } catch (Exception e) {
+                getLogger().severe("[Database] Failed to load bounties: " + e.getMessage());
+            }
+        }
+    }
+
+    private void saveBountyToDatabase(BountyEntry entry) {
+        synchronized (dbLock) {
+            try (Connection conn = getConnection()) {
+                if (conn == null) return;
+                try (PreparedStatement ps = conn.prepareStatement(
+                        "INSERT OR REPLACE INTO player_bounties (id, targetUuid, targetName, payerUuid, payerName, amount, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?)")) {
+                    ps.setString(1, entry.id.toString());
+                    ps.setString(2, entry.targetUuid.toString());
+                    ps.setString(3, entry.targetName);
+                    ps.setString(4, entry.payerUuid.toString());
+                    ps.setString(5, entry.payerName);
+                    ps.setLong(6, entry.amount);
+                    ps.setLong(7, entry.createdAt);
+                    ps.executeUpdate();
+                }
+            } catch (Exception e) {
+                getLogger().severe("[Database] Failed to save bounty: " + e.getMessage());
+            }
+        }
+    }
+
+    private void deleteBountyFromDatabase(UUID id) {
+        synchronized (dbLock) {
+            try (Connection conn = getConnection()) {
+                if (conn == null) return;
+                try (PreparedStatement ps = conn.prepareStatement("DELETE FROM player_bounties WHERE id = ?")) {
+                    ps.setString(1, id.toString());
+                    ps.executeUpdate();
+                }
+            } catch (Exception e) {
+                getLogger().severe("[Database] Failed to delete bounty: " + e.getMessage());
+            }
+        }
+    }
+
+    private void deleteBountiesForTargetFromDatabase(UUID targetUuid) {
+        synchronized (dbLock) {
+            try (Connection conn = getConnection()) {
+                if (conn == null) return;
+                try (PreparedStatement ps = conn.prepareStatement("DELETE FROM player_bounties WHERE targetUuid = ?")) {
+                    ps.setString(1, targetUuid.toString());
+                    ps.executeUpdate();
+                }
+            } catch (Exception e) {
+                getLogger().severe("[Database] Failed to delete target bounties: " + e.getMessage());
+            }
+        }
+    }
+
+    private void saveBountyPaidStatToDatabase(UUID payerUuid, long totalPaid) {
+        synchronized (dbLock) {
+            try (Connection conn = getConnection()) {
+                if (conn == null) return;
+                try (PreparedStatement ps = conn.prepareStatement(
+                        "INSERT OR REPLACE INTO bounty_stats (payerUuid, totalPaid) VALUES (?, ?)")) {
+                    ps.setString(1, payerUuid.toString());
+                    ps.setLong(2, totalPaid);
+                    ps.executeUpdate();
+                }
+            } catch (Exception e) {
+                getLogger().severe("[Database] Failed to save bounty stat: " + e.getMessage());
+            }
+        }
+    }
+
+    private long getTotalBountyOn(UUID targetUuid) {
+        long total = 0L;
+        for (BountyEntry b : bounties) {
+            if (b.targetUuid.equals(targetUuid)) {
+                total += b.amount;
+            }
+        }
+        return total;
+    }
+
+    private String resolveBountyPlayerName(UUID targetUuid) {
+        Player online = Bukkit.getPlayer(targetUuid);
+        if (online != null) return online.getName();
+        for (BountyEntry b : bounties) {
+            if (b.targetUuid.equals(targetUuid) && b.targetName != null) {
+                return b.targetName;
+            }
+        }
+        org.bukkit.OfflinePlayer off = Bukkit.getOfflinePlayer(targetUuid);
+        return off.getName() != null ? off.getName() : targetUuid.toString().substring(0, 8);
+    }
+
+    private ItemStack createBountyHead(UUID targetUuid, String targetName, String... loreLines) {
+        ItemStack head = new ItemStack(Material.PLAYER_HEAD);
+        org.bukkit.inventory.meta.SkullMeta meta = (org.bukkit.inventory.meta.SkullMeta) head.getItemMeta();
+        if (meta != null) {
+            meta.setOwningPlayer(Bukkit.getOfflinePlayer(targetUuid));
+            meta.displayName(Component.text(targetName, NamedTextColor.GOLD));
+            java.util.List<Component> lore = new java.util.ArrayList<>();
+            for (String line : loreLines) {
+                lore.add(Component.text(line, NamedTextColor.GRAY));
+            }
+            meta.lore(lore);
+            head.setItemMeta(meta);
+        }
+        return head;
+    }
+
+    private void openBountyBoard(Player viewer, String searchFilter) {
+        Inventory inv = Bukkit.createInventory(null, 54, Component.text("Bounty Board"));
+        java.util.LinkedHashMap<UUID, String> candidates = new java.util.LinkedHashMap<>();
+
+        for (Player p : Bukkit.getOnlinePlayers()) {
+            candidates.put(p.getUniqueId(), p.getName());
+        }
+        for (BountyEntry b : bounties) {
+            candidates.putIfAbsent(b.targetUuid, b.targetName != null ? b.targetName : resolveBountyPlayerName(b.targetUuid));
+        }
+
+        if (searchFilter != null && !searchFilter.isBlank()) {
+            String q = searchFilter.trim().toLowerCase();
+            java.util.LinkedHashMap<UUID, String> filtered = new java.util.LinkedHashMap<>();
+            for (java.util.Map.Entry<UUID, String> e : candidates.entrySet()) {
+                if (e.getValue() != null && e.getValue().toLowerCase().contains(q)) {
+                    filtered.put(e.getKey(), e.getValue());
+                }
+            }
+            if (filtered.isEmpty()) {
+                @SuppressWarnings("deprecation")
+                org.bukkit.OfflinePlayer off = Bukkit.getOfflinePlayer(searchFilter.trim());
+                if (off.hasPlayedBefore() || off.isOnline()) {
+                    filtered.put(off.getUniqueId(), off.getName() != null ? off.getName() : searchFilter.trim());
+                }
+            }
+            candidates = filtered;
+        }
+
+        java.util.List<UUID> slotTargets = new java.util.ArrayList<>();
+        int slot = 0;
+        for (java.util.Map.Entry<UUID, String> entry : candidates.entrySet()) {
+            if (slot >= 45) break;
+            UUID targetUuid = entry.getKey();
+            String targetName = entry.getValue();
+            long totalBounty = getTotalBountyOn(targetUuid);
+            inv.setItem(slot, createBountyHead(
+                targetUuid,
+                targetName,
+                "Bounty: " + formatValue(totalBounty) + " Erpies",
+                "Click to add a bounty"
+            ));
+            slotTargets.add(targetUuid);
+            slot++;
+        }
+        bountyBoardSlotTargets.put(viewer.getUniqueId(), slotTargets);
+
+        // Bottom row: 3 buttons (Search, Stats, Paid)
+        String searchLore = (searchFilter != null && !searchFilter.isBlank())
+            ? "Current filter: " + searchFilter + " (Click to search)"
+            : "Click to search for a player";
+        inv.setItem(47, createGuiItem(Material.OAK_SIGN, "Search", NamedTextColor.YELLOW, searchLore));
+        inv.setItem(49, createGuiItem(Material.PAPER, "Stats", NamedTextColor.AQUA, "View your bounty stats"));
+        inv.setItem(51, createGuiItem(Material.GOLD_INGOT, "Paid", NamedTextColor.GOLD, "View & manage bounties you paid"));
+
+        viewer.openInventory(inv);
+    }
+
+    private void openBountyPlayerMenu(Player viewer, UUID targetUuid, String targetName) {
+        pendingBountyTarget.put(viewer.getUniqueId(), targetUuid);
+        pendingBountyTargetName.put(viewer.getUniqueId(), targetName);
+
+        Inventory inv = Bukkit.createInventory(null, 27, Component.text("Bounty - " + targetName));
+        long totalBounty = getTotalBountyOn(targetUuid);
+        inv.setItem(13, createBountyHead(targetUuid, targetName, "Current Bounty: " + formatValue(totalBounty) + " Erpies"));
+        inv.setItem(11, createGuiItem(Material.EMERALD, "Add Bounty", NamedTextColor.GREEN, "Click to put Erpies on " + targetName));
+        inv.setItem(15, createGuiItem(Material.ARROW, "Back to Main Menu", NamedTextColor.YELLOW, "Return to Bounty Board"));
+        viewer.openInventory(inv);
+    }
+
+    private void openBountyStatsGui(Player viewer) {
+        UUID uuid = viewer.getUniqueId();
+        long paidTotal = bountyPaidTotalMap.getOrDefault(uuid, 0L);
+        long myBounty = getTotalBountyOn(uuid);
+
+        Inventory inv = Bukkit.createInventory(null, 27, Component.text("Bounty - Stats"));
+        inv.setItem(11, createGuiItem(Material.GOLD_INGOT, "Total Paid on Bounties", NamedTextColor.GOLD,
+            formatValue(paidTotal) + " Erpies paid to put bounties on players"));
+        inv.setItem(15, createGuiItem(Material.PLAYER_HEAD, "Your Current Bounty", NamedTextColor.RED,
+            formatValue(myBounty) + " Erpies bounty on your head"));
+        inv.setItem(22, createGuiItem(Material.ARROW, "Back", NamedTextColor.YELLOW, "Return to Bounty Board"));
+        viewer.openInventory(inv);
+    }
+
+    private void openBountyPaidGui(Player viewer) {
+        UUID payerUuid = viewer.getUniqueId();
+        Inventory inv = Bukkit.createInventory(null, 54, Component.text("Bounty - Paid"));
+
+        java.util.LinkedHashMap<UUID, Long> paidByTarget = new java.util.LinkedHashMap<>();
+        for (BountyEntry b : bounties) {
+            if (b.payerUuid.equals(payerUuid)) {
+                paidByTarget.put(b.targetUuid, paidByTarget.getOrDefault(b.targetUuid, 0L) + b.amount);
+            }
+        }
+
+        java.util.List<UUID> slotTargets = new java.util.ArrayList<>();
+        int slot = 0;
+        for (java.util.Map.Entry<UUID, Long> e : paidByTarget.entrySet()) {
+            if (slot >= 45) break;
+            UUID targetUuid = e.getKey();
+            String targetName = resolveBountyPlayerName(targetUuid);
+            long yourAmt = e.getValue();
+            long totalAmt = getTotalBountyOn(targetUuid);
+            inv.setItem(slot, createBountyHead(
+                targetUuid,
+                targetName,
+                "Your Bounty: " + formatValue(yourAmt) + " Erpies",
+                "Total Stacked: " + formatValue(totalAmt) + " Erpies",
+                "Click to stop or cancel"
+            ));
+            slotTargets.add(targetUuid);
+            slot++;
+        }
+        bountyPaidSlotTargets.put(payerUuid, slotTargets);
+        inv.setItem(49, createGuiItem(Material.ARROW, "Back", NamedTextColor.YELLOW, "Return to Bounty Board"));
+        viewer.openInventory(inv);
+    }
+
+    private void openBountyManagePaidGui(Player viewer, UUID targetUuid, String targetName) {
+        pendingBountyTarget.put(viewer.getUniqueId(), targetUuid);
+        pendingBountyTargetName.put(viewer.getUniqueId(), targetName);
+
+        Inventory inv = Bukkit.createInventory(null, 27, Component.text("Bounty - Manage"));
+        inv.setItem(11, createGuiItem(Material.REDSTONE_BLOCK, "Stop Bounty", NamedTextColor.RED,
+            "Stop your bounty on " + targetName + " and refund Erpies"));
+        inv.setItem(15, createGuiItem(Material.ARROW, "Cancel", NamedTextColor.YELLOW,
+            "Keep the bounty active and go back"));
+        viewer.openInventory(inv);
+    }
+
+    private void placeBountyOnPlayer(Player payer, UUID targetUuid, String targetName, long amount) {
+        UUID payerUuid = payer.getUniqueId();
+        long currentErpies = erpiesMap.getOrDefault(payerUuid, 0L);
+        if (currentErpies < amount) {
+            payer.sendMessage(Component.text("❌ You don't have enough Erpies! (Need " + formatValue(amount) + ")", NamedTextColor.RED));
+            return;
+        }
+        erpiesMap.put(payerUuid, currentErpies - amount);
+        updateScoreboard(payer);
+        savePlayerData(payerUuid);
+
+        BountyEntry entry = new BountyEntry(
+            UUID.randomUUID(),
+            targetUuid,
+            targetName,
+            payerUuid,
+            payer.getName(),
+            amount,
+            System.currentTimeMillis()
+        );
+        bounties.add(entry);
+        saveBountyToDatabase(entry);
+
+        long newPaidTotal = bountyPaidTotalMap.getOrDefault(payerUuid, 0L) + amount;
+        bountyPaidTotalMap.put(payerUuid, newPaidTotal);
+        saveBountyPaidStatToDatabase(payerUuid, newPaidTotal);
+
+        long stackedTotal = getTotalBountyOn(targetUuid);
+        Bukkit.broadcast(Component.text("🎯 ", NamedTextColor.GOLD)
+            .append(Component.text(payer.getName(), NamedTextColor.YELLOW))
+            .append(Component.text(" added ", NamedTextColor.GRAY))
+            .append(Component.text(formatValue(amount) + " Erpies", NamedTextColor.GREEN))
+            .append(Component.text(" to ", NamedTextColor.GRAY))
+            .append(Component.text(targetName, NamedTextColor.RED))
+            .append(Component.text("'s bounty! (Total: " + formatValue(stackedTotal) + " Erpies)", NamedTextColor.GOLD)));
+    }
+
+    private long refundPlayerBountyOnTarget(UUID payerUuid, UUID targetUuid) {
+        long refund = 0L;
+        java.util.Iterator<BountyEntry> it = bounties.iterator();
+        while (it.hasNext()) {
+            BountyEntry b = it.next();
+            if (b.payerUuid.equals(payerUuid) && b.targetUuid.equals(targetUuid)) {
+                refund += b.amount;
+                deleteBountyFromDatabase(b.id);
+                it.remove();
+            }
+        }
+        if (refund > 0) {
+            erpiesMap.put(payerUuid, erpiesMap.getOrDefault(payerUuid, 0L) + refund);
+            Player payer = Bukkit.getPlayer(payerUuid);
+            if (payer != null && payer.isOnline()) {
+                updateScoreboard(payer);
+            }
+            savePlayerData(payerUuid);
+        }
+        return refund;
+    }
+
+    private void claimBountiesOnVictim(UUID victimUuid, String victimName, UUID claimerUuid, long totalBounty) {
+        bounties.removeIf(b -> b.targetUuid.equals(victimUuid));
+        deleteBountiesForTargetFromDatabase(victimUuid);
+
+        boolean loaded = erpiesMap.containsKey(claimerUuid);
+        if (!loaded) loadPlayerData(claimerUuid);
+        erpiesMap.put(claimerUuid, erpiesMap.getOrDefault(claimerUuid, 0L) + totalBounty);
+
+        Player claimer = Bukkit.getPlayer(claimerUuid);
+        String claimerName;
+        if (claimer != null && claimer.isOnline()) {
+            claimerName = claimer.getName();
+            updateScoreboard(claimer);
+            savePlayerData(claimerUuid);
+        } else {
+            org.bukkit.OfflinePlayer off = Bukkit.getOfflinePlayer(claimerUuid);
+            claimerName = off.getName() != null ? off.getName() : "Someone";
+            savePlayerData(claimerUuid);
+            if (!loaded) unloadPlayerData(claimerUuid);
+        }
+
+        Bukkit.broadcast(Component.text("💰 ", NamedTextColor.GOLD)
+            .append(Component.text(claimerName, NamedTextColor.GREEN))
+            .append(Component.text(" claimed the ", NamedTextColor.GRAY))
+            .append(Component.text(formatValue(totalBounty) + " Erpies", NamedTextColor.GOLD))
+            .append(Component.text(" bounty on ", NamedTextColor.GRAY))
+            .append(Component.text(victimName, NamedTextColor.RED))
+            .append(Component.text("!", NamedTextColor.GRAY)));
     }
 
     private void registerVaultEconomy() {

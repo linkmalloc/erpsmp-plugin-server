@@ -22,6 +22,9 @@ commands:
   bh:
     description: Open the Bounty Hunter trading menu
     usage: /bh
+  bounty:
+    description: Open the Bounty Board GUI
+    usage: /bounty
   rtp:
     description: Random teleport to Overworld, Nether, or End
     usage: /rtp [overworld|nether|end]
