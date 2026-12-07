@@ -5,9 +5,9 @@ SERVER="ubuntu@52.201.251.127"
 KEY=".secret/erpsmp-dev.pem"
 CS_FILE="plugins/money/src/main/java/net/theerpsmp/plugin/CustomScoreboard.java"
 
-# Guard against IDE diff-preview truncation overwriting CustomScoreboard.java
-if grep -q "truncated for diff preview" "$CS_FILE" 2>/dev/null || [ "$(wc -l < "$CS_FILE")" -lt 18000 ]; then
-    echo "[INFO] Restoring full CustomScoreboard.java from git HEAD before upload..."
+# Guard against IDE diff-preview truncation or corrupted buffer overwriting CustomScoreboard.java
+if grep -q "truncated for diff preview" "$CS_FILE" 2>/dev/null || [ "$(wc -l < "$CS_FILE")" -lt 18000 ] || ! python3 -c 's=open("'"$CS_FILE"'").read(); exit(0 if s.count("{")==s.count("}") else 1)' 2>/dev/null; then
+    echo "[INFO] Restoring clean CustomScoreboard.java from git HEAD before upload..."
     git show HEAD:"$CS_FILE" > "$CS_FILE"
 fi
 
