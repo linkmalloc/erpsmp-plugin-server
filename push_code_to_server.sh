@@ -85,6 +85,7 @@ shop_prices = {
     "RESPAWN_ANCHOR": "500.0",
     "GLOWSTONE": "100.0",
     "EXPERIENCE_BOTTLE": "750.0",
+    "COBWEB": "100.0",
     "COOKED_BEEF": "100.0",
     "COOKED_PORKCHOP": "50.0",
     "BREAD": "25.0",
