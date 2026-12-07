@@ -654,18 +654,28 @@ public class CustomScoreboard extends JavaPlugin implements Listener, CommandExe
         public final String itemName;
         public final int quantity;
         public final long price;
+        public final String spec;
 
         public OrderRequest(UUID buyer, String buyerName, String itemName, int quantity, long price) {
-            this(UUID.randomUUID(), buyer, buyerName, itemName, quantity, price);
+            this(UUID.randomUUID(), buyer, buyerName, itemName, quantity, price, "");
+        }
+
+        public OrderRequest(UUID buyer, String buyerName, String itemName, int quantity, long price, String spec) {
+            this(UUID.randomUUID(), buyer, buyerName, itemName, quantity, price, spec);
         }
 
         public OrderRequest(UUID id, UUID buyer, String buyerName, String itemName, int quantity, long price) {
+            this(id, buyer, buyerName, itemName, quantity, price, "");
+        }
+
+        public OrderRequest(UUID id, UUID buyer, String buyerName, String itemName, int quantity, long price, String spec) {
             this.id = id != null ? id : UUID.randomUUID();
             this.buyer = buyer;
             this.buyerName = buyerName;
             this.itemName = itemName;
             this.quantity = quantity;
             this.price = price;
+            this.spec = spec != null ? spec : "";
         }
     }
 
@@ -1353,8 +1363,10 @@ public class CustomScoreboard extends JavaPlugin implements Listener, CommandExe
                                  "buyerName TEXT, " +
                                  "itemName TEXT, " +
                                  "quantity INTEGER, " +
-                                 "price INTEGER" +
+                                 "price INTEGER, " +
+                                 "spec TEXT" +
                                  ");");
+                    try { stmt.execute("ALTER TABLE player_orders ADD COLUMN spec TEXT;"); } catch (Exception ignored) {}
                     stmt.execute("CREATE TABLE IF NOT EXISTS player_deliveries (" +
                                  "id TEXT PRIMARY KEY, " +
                                  "uuid TEXT, " +
@@ -1398,7 +1410,7 @@ public class CustomScoreboard extends JavaPlugin implements Listener, CommandExe
             try (Connection conn = getConnection()) {
                 if (conn == null) return;
                 try (Statement stmt = conn.createStatement();
-                     ResultSet rs = stmt.executeQuery("SELECT id, buyer, buyerName, itemName, quantity, price FROM player_orders")) {
+                     ResultSet rs = stmt.executeQuery("SELECT id, buyer, buyerName, itemName, quantity, price, spec FROM player_orders")) {
                     while (rs.next()) {
                         try {
                             UUID id = UUID.fromString(rs.getString("id"));
@@ -1407,7 +1419,8 @@ public class CustomScoreboard extends JavaPlugin implements Listener, CommandExe
                             String itemName = rs.getString("itemName");
                             int quantity = rs.getInt("quantity");
                             long price = rs.getLong("price");
-                            orders.add(new OrderRequest(id, buyer, buyerName, itemName, quantity, price));
+                            String spec = rs.getString("spec");
+                            orders.add(new OrderRequest(id, buyer, buyerName, itemName, quantity, price, spec));
                         } catch (Exception ex) {
                             getLogger().warning("[Orders] Error reading order from DB: " + ex.getMessage());
                         }
@@ -1426,7 +1439,7 @@ public class CustomScoreboard extends JavaPlugin implements Listener, CommandExe
             synchronized (dbLock) {
                 try (Connection conn = getConnection()) {
                     if (conn == null) return;
-                    String sql = "REPLACE INTO player_orders (id, buyer, buyerName, itemName, quantity, price) VALUES (?, ?, ?, ?, ?, ?)";
+                    String sql = "REPLACE INTO player_orders (id, buyer, buyerName, itemName, quantity, price, spec) VALUES (?, ?, ?, ?, ?, ?, ?)";
                     try (PreparedStatement ps = conn.prepareStatement(sql)) {
                         ps.setString(1, order.id.toString());
                         ps.setString(2, order.buyer.toString());
@@ -1434,6 +1447,7 @@ public class CustomScoreboard extends JavaPlugin implements Listener, CommandExe
                         ps.setString(4, order.itemName);
                         ps.setInt(5, order.quantity);
                         ps.setLong(6, order.price);
+                        ps.setString(7, order.spec != null ? order.spec : "");
                         ps.executeUpdate();
                     }
                 } catch (Exception e) {
@@ -8051,7 +8065,7 @@ public class CustomScoreboard extends JavaPlugin implements Listener, CommandExe
                 && !title.equals("Random Teleport") && !title.equals("List an Item")
                 && !title.equals("Homes Menu") && !title.equals("Settings")
                 && !title.equals("Setup Crate Shop") && !title.equals("Buy from Shop")
-                && !title.equals("Order Board") && !title.equals("Order Board - Your Orders")
+                && !title.equals("Order Board") && !title.equals("Order Board - Your Orders") && !title.startsWith("Order ")
                 && !title.startsWith("Choose Item") && !title.startsWith("Choose Quantity") && !title.startsWith("Choose Price")
                 && !title.endsWith("'s Homes") && !title.startsWith("Team: ") && !title.startsWith("Kick: ")
                 && !title.equals("Bank") && !title.equals("Deposit Items") && !title.equals("Withdraw Items") && !title.equals("Bank Stats")
@@ -9579,16 +9593,16 @@ public class CustomScoreboard extends JavaPlugin implements Listener, CommandExe
                     return;
                 }
 
-                // Check if player has the item to fulfill
+                // Check if player has the item to fulfill (matching required enchants & trim if specified)
                 Material mat = Material.matchMaterial(target.itemName);
                 if (mat == null) return;
                 int needed = target.quantity;
                 int inInv = 0;
                 for (ItemStack it : player.getInventory().getContents()) {
-                    if (it != null && it.getType() == mat) inInv += it.getAmount();
+                    if (itemMatchesOrderSpec(it, target)) inInv += it.getAmount();
                 }
                 if (inInv <= 0) {
-                    player.sendMessage(Component.text("❌ You do not have any " + formatItemDisplayName(mat) + " in your inventory to fulfill this order!", NamedTextColor.RED));
+                    player.sendMessage(Component.text("❌ You do not have a matching " + formatItemDisplayName(mat) + " in your inventory to fulfill this order!", NamedTextColor.RED));
                     player.playSound(player.getLocation(), org.bukkit.Sound.ENTITY_VILLAGER_NO, 1.0f, 1.0f);
                     return;
                 }
@@ -9597,11 +9611,15 @@ public class CustomScoreboard extends JavaPlugin implements Listener, CommandExe
                 long pay = (long) ((double) target.price * ((double) toDeliver / (double) needed));
                 if (pay <= 0 && target.price > 0) pay = 1;
 
-                // Take items from fulfiller
+                // Take matching items from fulfiller & preserve exact ItemStacks (enchants/trims)
                 int toRemove = toDeliver;
+                List<ItemStack> deliveredStacks = new ArrayList<>();
                 for (ItemStack it : player.getInventory().getContents()) {
-                    if (it != null && it.getType() == mat && toRemove > 0) {
+                    if (itemMatchesOrderSpec(it, target) && toRemove > 0) {
                         int take = Math.min(it.getAmount(), toRemove);
+                        ItemStack copy = it.clone();
+                        copy.setAmount(take);
+                        deliveredStacks.add(copy);
                         it.setAmount(it.getAmount() - take);
                         toRemove -= take;
                     }
@@ -9612,16 +9630,12 @@ public class CustomScoreboard extends JavaPlugin implements Listener, CommandExe
                 savePlayerData(uuid);
                 updateScoreboard(player);
 
-                // Give items in safe stacks (<= maxStackSize) to buyer
+                // Give items (preserving enchants & trims) to buyer
                 Player buyerPlayer = Bukkit.getPlayer(target.buyer);
                 if (buyerPlayer != null && buyerPlayer.isOnline()) {
-                    int remainingToGive = toDeliver;
-                    int maxStack = mat.getMaxStackSize();
-                    while (remainingToGive > 0) {
-                        int batch = Math.min(remainingToGive, maxStack);
-                        HashMap<Integer, ItemStack> rem = buyerPlayer.getInventory().addItem(new ItemStack(mat, batch));
+                    for (ItemStack give : deliveredStacks) {
+                        HashMap<Integer, ItemStack> rem = buyerPlayer.getInventory().addItem(give);
                         for (ItemStack left : rem.values()) buyerPlayer.getWorld().dropItemNaturally(buyerPlayer.getLocation(), left);
-                        remainingToGive -= batch;
                     }
                     buyerPlayer.sendMessage(Component.text("📦 Your order for " + formatItemDisplayName(mat) + " received " + String.format("%,d", toDeliver) + "x items from " + player.getName() + "!", NamedTextColor.GREEN));
                 } else {
@@ -9636,7 +9650,7 @@ public class CustomScoreboard extends JavaPlugin implements Listener, CommandExe
                     int remainingQty = needed - toDeliver;
                     long remainingPrice = Math.max(1, target.price - pay);
                     int index = orders.indexOf(target);
-                    OrderRequest updated = new OrderRequest(target.id, target.buyer, target.buyerName, target.itemName, remainingQty, remainingPrice);
+                    OrderRequest updated = new OrderRequest(target.id, target.buyer, target.buyerName, target.itemName, remainingQty, remainingPrice, target.spec);
                     if (index >= 0) {
                         orders.set(index, updated);
                     }
@@ -9684,7 +9698,155 @@ public class CustomScoreboard extends JavaPlugin implements Listener, CommandExe
                     Material selectedMat = clickedItem.getType();
                     pendingOrderItemName.put(uuid, selectedMat.name());
                     player.playSound(player.getLocation(), org.bukkit.Sound.UI_BUTTON_CLICK, 0.8f, 1.2f);
-                    openChooseQuantityGui(player, selectedMat);
+                    proceedAfterOrderItemSelected(player, selectedMat);
+                }
+            }
+            return;
+        }
+
+        // Order Options (Skip / Enchantments / Armor Trim)
+        if (title.equals("Order Options")) {
+            event.setCancelled(true);
+            int rawSlot = event.getRawSlot();
+            String itemName = pendingOrderItemName.get(uuid);
+            Material mat = itemName != null ? Material.matchMaterial(itemName) : null;
+            if (mat == null) {
+                openOrdersGui(player, null);
+                return;
+            }
+            boolean isArmor = isArmorOrderItem(mat);
+            if (rawSlot == 22) {
+                clearPendingOrderCustomizations(uuid);
+                openChooseItemFlow(player, pendingOrderPage.getOrDefault(uuid, 0), pendingOrderSearchQuery.get(uuid));
+                return;
+            }
+            if (isArmor) {
+                if (rawSlot == 11) {
+                    openChooseQuantityGui(player, mat);
+                } else if (rawSlot == 13) {
+                    openOrderEnchantmentsGui(player, mat);
+                } else if (rawSlot == 15) {
+                    openOrderTrimPatternGui(player, mat);
+                }
+            } else {
+                if (rawSlot == 11) {
+                    openChooseQuantityGui(player, mat);
+                } else if (rawSlot == 15) {
+                    openOrderEnchantmentsGui(player, mat);
+                }
+            }
+            return;
+        }
+
+        // Order Enchantments Chest UI
+        if (title.equals("Order Enchantments")) {
+            event.setCancelled(true);
+            int rawSlot = event.getRawSlot();
+            String itemName = pendingOrderItemName.get(uuid);
+            Material mat = itemName != null ? Material.matchMaterial(itemName) : null;
+            if (mat == null) {
+                openOrdersGui(player, null);
+                return;
+            }
+            if (rawSlot == 48) {
+                openOrderOptionsGui(player, mat);
+                return;
+            }
+            if (rawSlot == 50) {
+                openChooseQuantityGui(player, mat);
+                return;
+            }
+            if (rawSlot >= 0 && rawSlot < 45) {
+                java.util.List<org.bukkit.enchantments.Enchantment> list = pendingOrderEnchantsList.get(uuid);
+                if (list != null && rawSlot < list.size()) {
+                    openOrderEnchantLevelGui(player, mat, list.get(rawSlot));
+                }
+            }
+            return;
+        }
+
+        // Order Enchant Level UI
+        if (title.startsWith("Order Enchant Level")) {
+            event.setCancelled(true);
+            int rawSlot = event.getRawSlot();
+            String itemName = pendingOrderItemName.get(uuid);
+            Material mat = itemName != null ? Material.matchMaterial(itemName) : null;
+            String enchKey = pendingOrderEditingEnchant.get(uuid);
+            if (mat == null || enchKey == null) {
+                openOrdersGui(player, null);
+                return;
+            }
+            if (rawSlot == 22) {
+                openOrderEnchantmentsGui(player, mat);
+                return;
+            }
+            if (rawSlot == 16) {
+                java.util.Map<String, Integer> map = pendingOrderEnchants.get(uuid);
+                if (map != null) map.remove(enchKey);
+                openOrderEnchantmentsGui(player, mat);
+                return;
+            }
+            org.bukkit.NamespacedKey nk = org.bukkit.NamespacedKey.fromString(enchKey);
+            org.bukkit.enchantments.Enchantment ench = nk != null ? org.bukkit.Registry.ENCHANTMENT.get(nk) : null;
+            if (ench != null && rawSlot >= 10 && rawSlot < 10 + ench.getMaxLevel()) {
+                int level = (rawSlot - 10) + 1;
+                pendingOrderEnchants.computeIfAbsent(uuid, k -> new java.util.LinkedHashMap<>()).put(enchKey, level);
+                player.playSound(player.getLocation(), org.bukkit.Sound.BLOCK_ENCHANTMENT_TABLE_USE, 0.8f, 1.2f);
+                openOrderEnchantmentsGui(player, mat);
+            }
+            return;
+        }
+
+        // Order Trim Pattern UI
+        if (title.equals("Order Trim Pattern")) {
+            event.setCancelled(true);
+            int rawSlot = event.getRawSlot();
+            String itemName = pendingOrderItemName.get(uuid);
+            Material mat = itemName != null ? Material.matchMaterial(itemName) : null;
+            if (mat == null) {
+                openOrdersGui(player, null);
+                return;
+            }
+            if (rawSlot == 48) {
+                openOrderOptionsGui(player, mat);
+                return;
+            }
+            if (rawSlot == 50) {
+                pendingOrderTrimPattern.remove(uuid);
+                pendingOrderTrimMaterial.remove(uuid);
+                openOrderOptionsGui(player, mat);
+                return;
+            }
+            if (rawSlot >= 0 && rawSlot < 45) {
+                java.util.List<String> list = pendingOrderTrimPatternList.get(uuid);
+                if (list != null && rawSlot < list.size()) {
+                    pendingOrderTrimPattern.put(uuid, list.get(rawSlot));
+                    openOrderTrimMaterialGui(player, mat);
+                }
+            }
+            return;
+        }
+
+        // Order Trim Material UI
+        if (title.equals("Order Trim Material")) {
+            event.setCancelled(true);
+            int rawSlot = event.getRawSlot();
+            String itemName = pendingOrderItemName.get(uuid);
+            Material mat = itemName != null ? Material.matchMaterial(itemName) : null;
+            if (mat == null) {
+                openOrdersGui(player, null);
+                return;
+            }
+            if (rawSlot == 22) {
+                openOrderTrimPatternGui(player, mat);
+                return;
+            }
+            if (rawSlot >= 0 && rawSlot < 22) {
+                java.util.List<String> list = pendingOrderTrimMaterialList.get(uuid);
+                if (list != null && rawSlot < list.size()) {
+                    pendingOrderTrimMaterial.put(uuid, list.get(rawSlot));
+                    player.playSound(player.getLocation(), org.bukkit.Sound.BLOCK_SMITHING_TABLE_USE, 0.8f, 1.2f);
+                    openOrderOptionsGui(player, mat);
                 }
             }
             return;
@@ -10544,11 +10706,14 @@ public class CustomScoreboard extends JavaPlugin implements Listener, CommandExe
                 lore.add(Component.text("Buyer: " + (isOwn ? "You (" + order.buyerName + ")" : order.buyerName), isOwn ? NamedTextColor.GREEN : NamedTextColor.GRAY));
                 lore.add(Component.text("Wants: " + String.format("%,d", order.quantity) + "x " + formatItemDisplayName(mat), NamedTextColor.WHITE));
                 lore.add(Component.text("Paying: " + formatValue(order.price) + " Erpies", NamedTextColor.GOLD));
+                for (String specLine : formatOrderSpecLines(order.spec)) {
+                    lore.add(Component.text(specLine, NamedTextColor.AQUA));
+                }
                 if (isOwn) {
                     lore.add(Component.text("§a✦ YOUR POSTED ORDER ✦"));
                     lore.add(Component.text("§cClick to cancel & refund your Erpies"));
                 } else {
-                    lore.add(Component.text("§aClick to fulfill (needs item in inv)"));
+                    lore.add(Component.text("§aClick to fulfill (needs matching item in inv)"));
                 }
                 meta.lore(lore);
                 display.setItemMeta(meta);
@@ -10578,11 +10743,14 @@ public class CustomScoreboard extends JavaPlugin implements Listener, CommandExe
             ItemMeta meta = display.getItemMeta();
             if (meta != null) {
                 meta.displayName(Component.text(formatItemDisplayName(mat), NamedTextColor.GREEN));
-                meta.lore(List.of(
-                    Component.text("Wants: " + String.format("%,d", order.quantity) + "x " + formatItemDisplayName(mat), NamedTextColor.WHITE),
-                    Component.text("Paying: " + formatValue(order.price) + " Erpies", NamedTextColor.GOLD),
-                    Component.text("§cClick to cancel & refund your Erpies", NamedTextColor.RED)
-                ));
+                List<Component> lore = new ArrayList<>();
+                lore.add(Component.text("Wants: " + String.format("%,d", order.quantity) + "x " + formatItemDisplayName(mat), NamedTextColor.WHITE));
+                lore.add(Component.text("Paying: " + formatValue(order.price) + " Erpies", NamedTextColor.GOLD));
+                for (String specLine : formatOrderSpecLines(order.spec)) {
+                    lore.add(Component.text(specLine, NamedTextColor.AQUA));
+                }
+                lore.add(Component.text("§cClick to cancel & refund your Erpies", NamedTextColor.RED));
+                meta.lore(lore);
                 display.setItemMeta(meta);
             }
             inv.setItem(slot++, display);
@@ -10638,25 +10806,7 @@ public class CustomScoreboard extends JavaPlugin implements Listener, CommandExe
     public static long getItemWorth(Material mat) {
         if (mat == null) return 10;
         String name = mat.name();
-
-        // Exact screenshot match: Acacia Fence Gate -> $ 12
         if (name.equals("ACACIA_FENCE_GATE")) return 12;
-
-        // Wood products / fence gates / fences / doors / signs / boats
-        if (name.endsWith("_FENCE_GATE")) return 12;
-        if (name.endsWith("_FENCE")) return 8;
-        if (name.endsWith("_DOOR")) return 10;
-        if (name.endsWith("_TRAPDOOR")) return 10;
-        if (name.endsWith("_BOAT")) return 15;
-        if (name.endsWith("_BOAT_WITH_CHEST") || name.endsWith("_CHEST_BOAT")) return 25;
-        if (name.endsWith("_BUTTON")) return 2;
-        if (name.endsWith("_PRESSURE_PLATE")) return 5;
-        if (name.endsWith("_STAIRS")) return 6;
-        if (name.endsWith("_SLAB")) return 4;
-        if (name.endsWith("_SIGN")) return 8;
-        if (name.endsWith("_HANGING_SIGN")) return 12;
-        if (name.endsWith("_LOG") || name.endsWith("_WOOD") || name.endsWith("_STEM") || name.endsWith("_HYPHAE")) return 10;
-        if (name.endsWith("_PLANKS")) return 3;
         if (name.endsWith("_SAPLING") || name.endsWith("_PROPAGULE")) return 10;
         if (name.endsWith("_LEAVES")) return 5;
 
@@ -10823,7 +10973,7 @@ public class CustomScoreboard extends JavaPlugin implements Listener, CommandExe
                         if (aud instanceof Player p) {
                             Bukkit.getScheduler().runTask(this, () -> {
                                 pendingOrderItemName.put(p.getUniqueId(), mat.name());
-                                openChooseQuantityGui(p, mat);
+                                proceedAfterOrderItemSelected(p, mat);
                             });
                         }
                     }, null)
@@ -11035,13 +11185,15 @@ public class CustomScoreboard extends JavaPlugin implements Listener, CommandExe
         updateScoreboard(player);
 
         // Add order
-        OrderRequest newOrder = new OrderRequest(uuid, player.getName(), itemName, quantity, price);
+        String spec = serializeOrderSpec(uuid);
+        OrderRequest newOrder = new OrderRequest(uuid, player.getName(), itemName, quantity, price, spec);
         orders.add(newOrder);
         saveOrderToDatabase(newOrder);
 
         // Cleanup pending state
         pendingOrderItemName.remove(uuid);
         pendingOrderQuantity.remove(uuid);
+        clearPendingOrderCustomizations(uuid);
 
         // Success notification & sound
         player.playSound(player.getLocation(), org.bukkit.Sound.ENTITY_PLAYER_LEVELUP, 1.0f, 1.2f);
@@ -11053,6 +11205,296 @@ public class CustomScoreboard extends JavaPlugin implements Listener, CommandExe
         player.sendMessage(Component.text("§a======================================="));
 
         openOrdersGui(player, null);
+    }
+
+    private final HashMap<UUID, java.util.LinkedHashMap<String, Integer>> pendingOrderEnchants = new HashMap<>();
+    private final HashMap<UUID, String> pendingOrderTrimPattern = new HashMap<>();
+    private final HashMap<UUID, String> pendingOrderTrimMaterial = new HashMap<>();
+    private final HashMap<UUID, String> pendingOrderEditingEnchant = new HashMap<>();
+    private final HashMap<UUID, java.util.List<org.bukkit.enchantments.Enchantment>> pendingOrderEnchantsList = new HashMap<>();
+    private final HashMap<UUID, java.util.List<String>> pendingOrderTrimPatternList = new HashMap<>();
+    private final HashMap<UUID, java.util.List<String>> pendingOrderTrimMaterialList = new HashMap<>();
+
+    private void clearPendingOrderCustomizations(UUID uuid) {
+        pendingOrderEnchants.remove(uuid);
+        pendingOrderTrimPattern.remove(uuid);
+        pendingOrderTrimMaterial.remove(uuid);
+        pendingOrderEditingEnchant.remove(uuid);
+        pendingOrderEnchantsList.remove(uuid);
+        pendingOrderTrimPatternList.remove(uuid);
+        pendingOrderTrimMaterialList.remove(uuid);
+    }
+
+    private boolean isArmorOrderItem(Material mat) {
+        if (mat == null) return false;
+        String n = mat.name();
+        return n.endsWith("_HELMET") || n.endsWith("_CHESTPLATE") || n.endsWith("_LEGGINGS") || n.endsWith("_BOOTS");
+    }
+
+    private boolean isEnchantableOrderItem(Material mat) {
+        if (mat == null) return false;
+        if (mat == Material.ENCHANTED_BOOK) return true;
+        ItemStack sample = new ItemStack(mat);
+        for (org.bukkit.enchantments.Enchantment ench : org.bukkit.Registry.ENCHANTMENT) {
+            if (ench.canEnchantItem(sample)) return true;
+        }
+        return false;
+    }
+
+    private void proceedAfterOrderItemSelected(Player player, Material selectedMat) {
+        clearPendingOrderCustomizations(player.getUniqueId());
+        if (isEnchantableOrderItem(selectedMat) || isArmorOrderItem(selectedMat)) {
+            openOrderOptionsGui(player, selectedMat);
+        } else {
+            openChooseQuantityGui(player, selectedMat);
+        }
+    }
+
+    private void openOrderOptionsGui(Player player, Material mat) {
+        UUID uuid = player.getUniqueId();
+        Inventory inv = Bukkit.createInventory(null, 27, Component.text("Order Options"));
+        boolean isArmor = isArmorOrderItem(mat);
+
+        java.util.Map<String, Integer> chosenEnchants = pendingOrderEnchants.get(uuid);
+        String enchLore = (chosenEnchants != null && !chosenEnchants.isEmpty())
+            ? chosenEnchants.size() + " enchantment(s) selected"
+            : "Choose enchantments & levels";
+
+        inv.setItem(11, createGuiItem(Material.LIME_DYE, "Skip", NamedTextColor.GREEN,
+            "Skip straight to quantity & payment"));
+
+        if (isArmor) {
+            inv.setItem(13, createGuiItem(Material.ENCHANTED_BOOK, "Enchantments", NamedTextColor.LIGHT_PURPLE, enchLore));
+            String pat = pendingOrderTrimPattern.get(uuid);
+            String tmat = pendingOrderTrimMaterial.get(uuid);
+            String trimLore = (pat != null && tmat != null)
+                ? "Selected: " + formatKeyName(pat) + " (" + formatKeyName(tmat) + ")"
+                : "Choose armor trim pattern & material";
+            inv.setItem(15, createGuiItem(Material.SILENCE_ARMOR_TRIM_SMITHING_TEMPLATE, "Armor Trim", NamedTextColor.GOLD, trimLore));
+        } else {
+            inv.setItem(15, createGuiItem(Material.ENCHANTED_BOOK, "Enchantments", NamedTextColor.LIGHT_PURPLE, enchLore));
+        }
+
+        inv.setItem(22, createGuiItem(Material.ARROW, "Back", NamedTextColor.YELLOW, "Return to item selection"));
+        player.openInventory(inv);
+    }
+
+    private void openOrderEnchantmentsGui(Player player, Material mat) {
+        UUID uuid = player.getUniqueId();
+        Inventory inv = Bukkit.createInventory(null, 54, Component.text("Order Enchantments"));
+        ItemStack sample = new ItemStack(mat);
+
+        java.util.List<org.bukkit.enchantments.Enchantment> possible = new java.util.ArrayList<>();
+        for (org.bukkit.enchantments.Enchantment ench : org.bukkit.Registry.ENCHANTMENT) {
+            if (mat == Material.ENCHANTED_BOOK || ench.canEnchantItem(sample)) {
+                possible.add(ench);
+            }
+        }
+        possible.sort(Comparator.comparing(e -> e.getKey().getKey()));
+        pendingOrderEnchantsList.put(uuid, possible);
+
+        java.util.Map<String, Integer> chosen = pendingOrderEnchants.getOrDefault(uuid, new java.util.LinkedHashMap<>());
+        int slot = 0;
+        for (org.bukkit.enchantments.Enchantment ench : possible) {
+            if (slot >= 45) break;
+            String key = ench.getKey().asString();
+            String displayName = formatKeyName(ench.getKey().getKey());
+            Integer selectedLvl = chosen.get(key);
+
+            ItemStack book = new ItemStack(Material.ENCHANTED_BOOK);
+            org.bukkit.inventory.meta.EnchantmentStorageMeta em = (org.bukkit.inventory.meta.EnchantmentStorageMeta) book.getItemMeta();
+            if (em != null) {
+                em.displayName(Component.text(displayName, selectedLvl != null ? NamedTextColor.GREEN : NamedTextColor.AQUA));
+                java.util.List<Component> lore = new ArrayList<>();
+                lore.add(Component.text("Max Level: " + ench.getMaxLevel(), NamedTextColor.GRAY));
+                if (selectedLvl != null) {
+                    lore.add(Component.text("Selected: Level " + selectedLvl, NamedTextColor.GREEN));
+                    em.addStoredEnchant(ench, selectedLvl, true);
+                } else {
+                    lore.add(Component.text("Click to choose level", NamedTextColor.YELLOW));
+                }
+                em.lore(lore);
+                book.setItemMeta(em);
+            }
+            inv.setItem(slot++, book);
+        }
+
+        inv.setItem(48, createGuiItem(Material.ARROW, "Back", NamedTextColor.YELLOW, "Back to Order Options"));
+        inv.setItem(50, createGuiItem(Material.EMERALD, "Continue to Quantity & Pay", NamedTextColor.GREEN,
+            chosen.size() + " enchantment(s) selected"));
+        player.openInventory(inv);
+    }
+
+    private void openOrderEnchantLevelGui(Player player, Material mat, org.bukkit.enchantments.Enchantment ench) {
+        UUID uuid = player.getUniqueId();
+        pendingOrderEditingEnchant.put(uuid, ench.getKey().asString());
+        String enchName = formatKeyName(ench.getKey().getKey());
+        Inventory inv = Bukkit.createInventory(null, 27, Component.text("Order Enchant Level - " + enchName));
+
+        for (int lvl = 1; lvl <= ench.getMaxLevel() && lvl <= 5; lvl++) {
+            inv.setItem(10 + (lvl - 1), createGuiItem(Material.ENCHANTED_BOOK, enchName + " " + lvl,
+                NamedTextColor.AQUA, "Click to select Level " + lvl));
+        }
+        inv.setItem(16, createGuiItem(Material.BARRIER, "Remove Enchantment", NamedTextColor.RED, "Clear this enchantment"));
+        inv.setItem(22, createGuiItem(Material.ARROW, "Back", NamedTextColor.YELLOW, "Return to enchantments"));
+        player.openInventory(inv);
+    }
+
+    private void openOrderTrimPatternGui(Player player, Material mat) {
+        UUID uuid = player.getUniqueId();
+        Inventory inv = Bukkit.createInventory(null, 54, Component.text("Order Trim Pattern"));
+        java.util.List<String> keys = new java.util.ArrayList<>();
+        for (org.bukkit.inventory.meta.trim.TrimPattern pat : org.bukkit.Registry.TRIM_PATTERN) {
+            org.bukkit.NamespacedKey nk = org.bukkit.Registry.TRIM_PATTERN.getKey(pat);
+            if (nk != null) keys.add(nk.asString());
+        }
+        java.util.Collections.sort(keys);
+        pendingOrderTrimPatternList.put(uuid, keys);
+
+        int slot = 0;
+        for (String key : keys) {
+            if (slot >= 45) break;
+            String shortName = key.contains(":") ? key.substring(key.indexOf(':') + 1) : key;
+            Material icon = Material.matchMaterial(shortName.toUpperCase() + "_ARMOR_TRIM_SMITHING_TEMPLATE");
+            if (icon == null) icon = Material.NETHERITE_UPGRADE_SMITHING_TEMPLATE;
+            inv.setItem(slot++, createGuiItem(icon, formatKeyName(shortName) + " Trim",
+                NamedTextColor.LIGHT_PURPLE, "Click to choose material next"));
+        }
+
+        inv.setItem(48, createGuiItem(Material.ARROW, "Back", NamedTextColor.YELLOW, "Back to Order Options"));
+        inv.setItem(50, createGuiItem(Material.BARRIER, "Clear Trim", NamedTextColor.RED, "Remove selected armor trim"));
+        player.openInventory(inv);
+    }
+
+    private void openOrderTrimMaterialGui(Player player, Material mat) {
+        UUID uuid = player.getUniqueId();
+        Inventory inv = Bukkit.createInventory(null, 27, Component.text("Order Trim Material"));
+        java.util.List<String> keys = new java.util.ArrayList<>();
+        for (org.bukkit.inventory.meta.trim.TrimMaterial tm : org.bukkit.Registry.TRIM_MATERIAL) {
+            org.bukkit.NamespacedKey nk = org.bukkit.Registry.TRIM_MATERIAL.getKey(tm);
+            if (nk != null) keys.add(nk.asString());
+        }
+        java.util.Collections.sort(keys);
+        pendingOrderTrimMaterialList.put(uuid, keys);
+
+        int slot = 0;
+        for (String key : keys) {
+            if (slot >= 22) break;
+            String shortName = key.contains(":") ? key.substring(key.indexOf(':') + 1) : key;
+            Material icon = switch (shortName.toLowerCase()) {
+                case "gold" -> Material.GOLD_INGOT;
+                case "iron" -> Material.IRON_INGOT;
+                case "copper" -> Material.COPPER_INGOT;
+                case "redstone" -> Material.REDSTONE;
+                case "diamond" -> Material.DIAMOND;
+                case "emerald" -> Material.EMERALD;
+                case "lapis" -> Material.LAPIS_LAZULI;
+                case "amethyst" -> Material.AMETHYST_SHARD;
+                case "netherite" -> Material.NETHERITE_INGOT;
+                case "quartz" -> Material.QUARTZ;
+                default -> Material.RESIN_BRICK;
+            };
+            inv.setItem(slot++, createGuiItem(icon, formatKeyName(shortName), NamedTextColor.GOLD,
+                "Click to use " + formatKeyName(shortName) + " trim"));
+        }
+        inv.setItem(22, createGuiItem(Material.ARROW, "Back", NamedTextColor.YELLOW, "Back to Trim Patterns"));
+        player.openInventory(inv);
+    }
+
+    private static String formatKeyName(String raw) {
+        if (raw == null) return "";
+        String clean = raw.contains(":") ? raw.substring(raw.indexOf(':') + 1) : raw;
+        String[] parts = clean.split("_");
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < parts.length; i++) {
+            if (parts[i].isEmpty()) continue;
+            sb.append(Character.toUpperCase(parts[i].charAt(0))).append(parts[i].substring(1).toLowerCase());
+            if (i < parts.length - 1) sb.append(" ");
+        }
+        return sb.toString();
+    }
+
+    private String serializeOrderSpec(UUID uuid) {
+        StringBuilder sb = new StringBuilder();
+        java.util.Map<String, Integer> enchs = pendingOrderEnchants.get(uuid);
+        if (enchs != null && !enchs.isEmpty()) {
+            sb.append("ench:");
+            boolean first = true;
+            for (java.util.Map.Entry<String, Integer> e : enchs.entrySet()) {
+                if (!first) sb.append(",");
+                sb.append(e.getKey()).append("=").append(e.getValue());
+                first = false;
+            }
+        }
+        String pat = pendingOrderTrimPattern.get(uuid);
+        String tmat = pendingOrderTrimMaterial.get(uuid);
+        if (pat != null && tmat != null) {
+            if (sb.length() > 0) sb.append(";");
+            sb.append("trim:").append(pat).append("|").append(tmat);
+        }
+        return sb.toString();
+    }
+
+    private java.util.List<String> formatOrderSpecLines(String spec) {
+        java.util.List<String> lines = new ArrayList<>();
+        if (spec == null || spec.isBlank()) return lines;
+        for (String part : spec.split(";")) {
+            if (part.startsWith("ench:")) {
+                String body = part.substring(5);
+                for (String pair : body.split(",")) {
+                    String[] kv = pair.split("=");
+                    if (kv.length == 2) {
+                        lines.add("• " + formatKeyName(kv[0]) + " " + kv[1]);
+                    }
+                }
+            } else if (part.startsWith("trim:")) {
+                String[] tm = part.substring(5).split("\\|");
+                if (tm.length == 2) {
+                    lines.add("• Trim: " + formatKeyName(tm[0]) + " (" + formatKeyName(tm[1]) + ")");
+                }
+            }
+        }
+        return lines;
+    }
+
+    private boolean itemMatchesOrderSpec(ItemStack item, OrderRequest order) {
+        if (item == null || item.getType() == Material.AIR || order == null) return false;
+        Material mat = Material.matchMaterial(order.itemName);
+        if (mat == null || item.getType() != mat) return false;
+        if (order.spec == null || order.spec.isBlank()) return true;
+
+        for (String part : order.spec.split(";")) {
+            if (part.startsWith("ench:")) {
+                String body = part.substring(5);
+                for (String pair : body.split(",")) {
+                    String[] kv = pair.split("=");
+                    if (kv.length != 2) continue;
+                    org.bukkit.NamespacedKey nk = org.bukkit.NamespacedKey.fromString(kv[0]);
+                    org.bukkit.enchantments.Enchantment ench = nk != null ? org.bukkit.Registry.ENCHANTMENT.get(nk) : null;
+                    if (ench == null) return false;
+                    int reqLvl;
+                    try { reqLvl = Integer.parseInt(kv[1]); } catch (NumberFormatException e) { return false; }
+                    int actualLvl = 0;
+                    if (item.getType() == Material.ENCHANTED_BOOK && item.getItemMeta() instanceof org.bukkit.inventory.meta.EnchantmentStorageMeta esm) {
+                        actualLvl = esm.getStoredEnchantLevel(ench);
+                    } else {
+                        actualLvl = item.getEnchantmentLevel(ench);
+                    }
+                    if (actualLvl < reqLvl) return false;
+                }
+            } else if (part.startsWith("trim:")) {
+                String[] tm = part.substring(5).split("\\|");
+                if (tm.length != 2) continue;
+                if (!(item.getItemMeta() instanceof org.bukkit.inventory.meta.ArmorMeta am) || !am.hasTrim() || am.getTrim() == null) {
+                    return false;
+                }
+                org.bukkit.NamespacedKey patKey = org.bukkit.Registry.TRIM_PATTERN.getKey(am.getTrim().getPattern());
+                org.bukkit.NamespacedKey matKey = org.bukkit.Registry.TRIM_MATERIAL.getKey(am.getTrim().getMaterial());
+                if (patKey == null || matKey == null) return false;
+                if (!patKey.asString().equals(tm[0]) || !matKey.asString().equals(tm[1])) return false;
+            }
+        }
+        return true;
     }
 
     // --- Auction House ---
