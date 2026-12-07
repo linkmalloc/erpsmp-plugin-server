@@ -68,6 +68,42 @@ lines:
 SBEOF
 fi
 
+# Sync /shop item prices into plugins/SellGui/items.yml so /sell matches /shop
+if [ -f plugins/SellGui/items.yml ]; then
+    python3 - << 'PYEOF'
+import re
+shop_prices = {
+    "SHULKER_BOX": "800.0",
+    "ENDER_CHEST": "1200.0",
+    "ENDER_PEARL": "75.0",
+    "CHORUS_FRUIT": "50.0",
+    "TOTEM_OF_UNDYING": "1500.0",
+    "WIND_CHARGE": "75.0",
+    "END_CRYSTAL": "500.0",
+    "OBSIDIAN": "500.0",
+    "GOLDEN_APPLE": "500.0",
+    "RESPAWN_ANCHOR": "500.0",
+    "GLOWSTONE": "100.0",
+    "EXPERIENCE_BOTTLE": "750.0",
+    "COOKED_BEEF": "100.0",
+    "COOKED_PORKCHOP": "50.0",
+    "BREAD": "25.0",
+    "GOLDEN_CARROT": "125.0",
+}
+with open("plugins/SellGui/items.yml", "r") as f:
+    content = f.read()
+for item, price in shop_prices.items():
+    pat = rf'^(\s*{item}:\s*).*$'
+    if re.search(pat, content, flags=re.MULTILINE):
+        content = re.sub(pat, rf'\g<1>{price}', content, flags=re.MULTILINE)
+    else:
+        content = re.sub(r'^(prices:\s*\n)', rf'\1  {item}: {price}\n', content, count=1, flags=re.MULTILINE)
+with open("plugins/SellGui/items.yml", "w") as f:
+    f.write(content)
+print("[INFO] Synced /shop prices to plugins/SellGui/items.yml")
+PYEOF
+fi
+
 # Regenerate a clean Geyser config.yml if current one has YAML syntax errors
 cd ~/mc-server/geyser-standalone
 AUTH_TYPE="offline"
