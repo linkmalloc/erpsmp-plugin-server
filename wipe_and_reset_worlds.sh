@@ -33,8 +33,8 @@ echo "[INFO] Active level-name in server.properties: $LEVEL_NAME"
 
 BACKUP_DIR=~/wipe-backup-$(date +%Y%m%d-%H%M%S)
 mkdir -p "$BACKUP_DIR"
-[ -f plugins/ScoreboardPlugin/playerdata.db ] && cp plugins/ScoreboardPlugin/playerdata.db* "$BACKUP_DIR/" 2>/dev/null || true
-[ -f plugins/ScoreboardPlugin/config.yml ] && cp plugins/ScoreboardPlugin/config.yml "$BACKUP_DIR/"
+[ -f plugins/ErpScoreboard/playerdata.db ] && cp plugins/ErpScoreboard/playerdata.db* "$BACKUP_DIR/" 2>/dev/null || true
+[ -f plugins/ErpScoreboard/config.yml ] && cp plugins/ErpScoreboard/config.yml "$BACKUP_DIR/"
 [ -f server.properties ] && cp server.properties "$BACKUP_DIR/"
 echo "[INFO] Saved DB/config backup to $BACKUP_DIR"
 
@@ -42,7 +42,7 @@ echo "[2/5] Clearing custom Ender Chests, Erpies/Derpies, Bank, and plugin stats
 python3 - << 'PYEOF'
 import os, sqlite3, re
 
-db_path = "plugins/ScoreboardPlugin/playerdata.db"
+db_path = "plugins/ErpScoreboard/playerdata.db"
 if os.path.exists(db_path):
     conn = sqlite3.connect(db_path)
     cur = conn.cursor()
@@ -75,7 +75,7 @@ if os.path.exists(db_path):
     conn.close()
     print(f"[INFO] Wiped stats, enderChest, Erpies/Derpies, and bank for {updated} players in SQLite.")
 
-cfg_path = "plugins/ScoreboardPlugin/config.yml"
+cfg_path = "plugins/ErpScoreboard/config.yml"
 if os.path.exists(cfg_path):
     with open(cfg_path, "r") as f:
         cfg = f.read()

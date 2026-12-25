@@ -29,14 +29,14 @@ sleep 2
 echo "[2/4] Backing up playerdata.db..."
 BACKUP_DIR=~/ec-backup-$(date +%Y%m%d-%H%M%S)
 mkdir -p "$BACKUP_DIR"
-[ -f plugins/ScoreboardPlugin/playerdata.db ] && cp plugins/ScoreboardPlugin/playerdata.db* "$BACKUP_DIR/" 2>/dev/null || true
+[ -f plugins/ErpScoreboard/playerdata.db ] && cp plugins/ErpScoreboard/playerdata.db* "$BACKUP_DIR/" 2>/dev/null || true
 
 echo "[3/4] Clearing all custom Ender Chests except Merp208..."
 python3 - << 'PYEOF'
 import os, sqlite3
 
 MERP_UUID = "1ba04e2c-6696-3083-8059-c94736a7d303"
-db_path = "plugins/ScoreboardPlugin/playerdata.db"
+db_path = "plugins/ErpScoreboard/playerdata.db"
 if os.path.exists(db_path):
     conn = sqlite3.connect(db_path)
     cur = conn.cursor()

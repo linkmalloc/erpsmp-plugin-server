@@ -24,9 +24,9 @@ pkill -9 -f "paper.jar" >/dev/null 2>&1 || true
 pkill -9 -f "Geyser.jar" >/dev/null 2>&1 || true
 sleep 2
 
-rm -f plugins/ScoreboardPlugin/playerdata.db*
-[ -f "$LATEST_BACKUP/playerdata.db" ] && cp "$LATEST_BACKUP/playerdata.db"* plugins/ScoreboardPlugin/
-[ -f "$LATEST_BACKUP/config.yml" ] && cp "$LATEST_BACKUP/config.yml" plugins/ScoreboardPlugin/config.yml
+rm -f plugins/ErpScoreboard/playerdata.db*
+[ -f "$LATEST_BACKUP/playerdata.db" ] && cp "$LATEST_BACKUP/playerdata.db"* plugins/ErpScoreboard/
+[ -f "$LATEST_BACKUP/config.yml" ] && cp "$LATEST_BACKUP/config.yml" plugins/ErpScoreboard/config.yml
 [ -f "$LATEST_BACKUP/server.properties" ] && cp "$LATEST_BACKUP/server.properties" server.properties
 
 echo "[INFO] Note: Checking if ~/mc-server-backup exists for world restore..."
