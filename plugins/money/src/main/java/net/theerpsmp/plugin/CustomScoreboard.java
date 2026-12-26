@@ -1395,6 +1395,16 @@ public class CustomScoreboard extends JavaPlugin implements Listener, CommandExe
                                  "payerUuid TEXT PRIMARY KEY, " +
                                  "totalPaid INTEGER" +
                                  ");");
+                    stmt.execute("CREATE TABLE IF NOT EXISTS saved_stashes (" +
+                                 "slot INTEGER, " +
+                                 "idx INTEGER, " +
+                                 "dx INTEGER, " +
+                                 "dy INTEGER, " +
+                                 "dz INTEGER, " +
+                                 "blockData TEXT, " +
+                                 "items TEXT, " +
+                                 "PRIMARY KEY (slot, idx)" +
+                                 ");");
             
                     getLogger().info("[Database] SQLite database initialized successfully.");
                 }
@@ -4127,13 +4137,52 @@ public class CustomScoreboard extends JavaPlugin implements Listener, CommandExe
             return true;
         }
 
-        // --- /stash (OP) ---
+        // --- /stash <1-9> | /stash set <1-9> (OP) ---
         if (command.getName().equalsIgnoreCase("stash")) {
             if (!player.isOp()) {
                 player.sendMessage(Component.text("❌ You don't have permission!", NamedTextColor.RED));
                 return true;
             }
-            spawnStash(player);
+            if (args.length == 2 && args[0].equalsIgnoreCase("set")) {
+                int slot;
+                try {
+                    slot = Integer.parseInt(args[1]);
+                } catch (NumberFormatException e) {
+                    slot = -1;
+                }
+                if (slot < 1 || slot > 9) {
+                    player.sendMessage(Component.text("❌ Usage: /stash set <1-9>", NamedTextColor.RED));
+                    return true;
+                }
+                UUID uuid = player.getUniqueId();
+                Location p1 = wandPoint1.get(uuid);
+                Location p2 = wandPoint2.get(uuid);
+                if (p1 == null || p2 == null) {
+                    player.sendMessage(Component.text("❌ Select two points with the Wand first!", NamedTextColor.RED));
+                    return true;
+                }
+                if (p1.getWorld() == null || p2.getWorld() == null || !p1.getWorld().equals(p2.getWorld())) {
+                    player.sendMessage(Component.text("❌ Both wand points must be in the same world!", NamedTextColor.RED));
+                    return true;
+                }
+                saveStashRegion(player, slot, p1, p2);
+                return true;
+            }
+            if (args.length == 1) {
+                int slot;
+                try {
+                    slot = Integer.parseInt(args[0]);
+                } catch (NumberFormatException e) {
+                    slot = -1;
+                }
+                if (slot < 1 || slot > 9) {
+                    player.sendMessage(Component.text("❌ Usage: /stash <1-9> or /stash set <1-9>", NamedTextColor.RED));
+                    return true;
+                }
+                loadStashAtPlayer(player, slot);
+                return true;
+            }
+            player.sendMessage(Component.text("❌ Usage: /stash <1-9> or /stash set <1-9>", NamedTextColor.RED));
             return true;
         }
 
@@ -19168,6 +19217,147 @@ public class CustomScoreboard extends JavaPlugin implements Listener, CommandExe
             .append(Component.text(" bounty on ", NamedTextColor.GRAY))
             .append(Component.text(victimName, NamedTextColor.RED))
             .append(Component.text("!", NamedTextColor.GRAY)));
+    }
+
+    private void saveStashRegion(Player player, int slot, Location p1, Location p2) {
+        int minX = Math.min(p1.getBlockX(), p2.getBlockX());
+        int maxX = Math.max(p1.getBlockX(), p2.getBlockX());
+        int minY = Math.min(p1.getBlockY(), p2.getBlockY());
+        int maxY = Math.max(p1.getBlockY(), p2.getBlockY());
+        int minZ = Math.min(p1.getBlockZ(), p2.getBlockZ());
+        int maxZ = Math.max(p1.getBlockZ(), p2.getBlockZ());
+
+        int volume = (maxX - minX + 1) * (maxY - minY + 1) * (maxZ - minZ + 1);
+        if (volume > 25000) {
+            player.sendMessage(Component.text("❌ Stash region is too large (" + volume + " blocks). Max is 25,000 blocks.", NamedTextColor.RED));
+            return;
+        }
+
+        World world = p1.getWorld();
+        java.util.List<String[]> rows = new java.util.ArrayList<>();
+        int idx = 0;
+        for (int x = minX; x <= maxX; x++) {
+            for (int y = minY; y <= maxY; y++) {
+                for (int z = minZ; z <= maxZ; z++) {
+                    Block block = world.getBlockAt(x, y, z);
+                    if (block.getType() == Material.AIR) continue;
+                    String blockDataStr = block.getBlockData().getAsString();
+                    String itemsStr = "";
+                    if (block.getState() instanceof org.bukkit.block.Container container) {
+                        java.util.List<ItemStack> contents = java.util.Arrays.asList(container.getInventory().getContents());
+                        itemsStr = serializeItemList(contents);
+                    }
+                    rows.add(new String[] {
+                        String.valueOf(idx++),
+                        String.valueOf(x - minX),
+                        String.valueOf(y - minY),
+                        String.valueOf(z - minZ),
+                        blockDataStr,
+                        itemsStr
+                    });
+                }
+            }
+        }
+
+        synchronized (dbLock) {
+            try (Connection conn = getConnection()) {
+                if (conn == null) {
+                    player.sendMessage(Component.text("❌ Database unavailable! Stash not saved.", NamedTextColor.RED));
+                    return;
+                }
+                try (PreparedStatement del = conn.prepareStatement("DELETE FROM saved_stashes WHERE slot = ?")) {
+                    del.setInt(1, slot);
+                    del.executeUpdate();
+                }
+                try (PreparedStatement ps = conn.prepareStatement(
+                        "INSERT INTO saved_stashes (slot, idx, dx, dy, dz, blockData, items) VALUES (?, ?, ?, ?, ?, ?, ?)")) {
+                    for (String[] r : rows) {
+                        ps.setInt(1, slot);
+                        ps.setInt(2, Integer.parseInt(r[0]));
+                        ps.setInt(3, Integer.parseInt(r[1]));
+                        ps.setInt(4, Integer.parseInt(r[2]));
+                        ps.setInt(5, Integer.parseInt(r[3]));
+                        ps.setString(6, r[4]);
+                        ps.setString(7, r[5]);
+                        ps.addBatch();
+                    }
+                    ps.executeBatch();
+                }
+            } catch (Exception e) {
+                getLogger().severe("[Stash] Failed to save stash " + slot + ": " + e.getMessage());
+                player.sendMessage(Component.text("❌ Failed to save stash " + slot + "!", NamedTextColor.RED));
+                return;
+            }
+        }
+
+        player.sendMessage(Component.text("✅ Saved stash #" + slot + " (" + rows.size() + " blocks, incl. container contents)!", NamedTextColor.GREEN));
+    }
+
+    private void loadStashAtPlayer(Player player, int slot) {
+        java.util.List<Object[]> rows = new java.util.ArrayList<>();
+        synchronized (dbLock) {
+            try (Connection conn = getConnection()) {
+                if (conn == null) {
+                    player.sendMessage(Component.text("❌ Database unavailable!", NamedTextColor.RED));
+                    return;
+                }
+                try (PreparedStatement ps = conn.prepareStatement(
+                        "SELECT dx, dy, dz, blockData, items FROM saved_stashes WHERE slot = ? ORDER BY idx ASC")) {
+                    ps.setInt(1, slot);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        while (rs.next()) {
+                            rows.add(new Object[] {
+                                rs.getInt("dx"),
+                                rs.getInt("dy"),
+                                rs.getInt("dz"),
+                                rs.getString("blockData"),
+                                rs.getString("items")
+                            });
+                        }
+                    }
+                }
+            } catch (Exception e) {
+                getLogger().severe("[Stash] Failed to load stash " + slot + ": " + e.getMessage());
+                player.sendMessage(Component.text("❌ Failed to load stash " + slot + "!", NamedTextColor.RED));
+                return;
+            }
+        }
+
+        if (rows.isEmpty()) {
+            player.sendMessage(Component.text("❌ Stash #" + slot + " is empty! Use /stash set " + slot + " first.", NamedTextColor.RED));
+            return;
+        }
+
+        Location base = player.getLocation();
+        int refX = base.getBlockX();
+        int refY = base.getBlockY();
+        int refZ = base.getBlockZ();
+        World world = base.getWorld();
+
+        for (Object[] r : rows) {
+            int dx = (int) r[0];
+            int dy = (int) r[1];
+            int dz = (int) r[2];
+            String blockDataStr = (String) r[3];
+            String itemsStr = (String) r[4];
+            Block block = world.getBlockAt(refX + dx, refY + dy, refZ + dz);
+            try {
+                org.bukkit.block.data.BlockData bd = Bukkit.createBlockData(blockDataStr);
+                block.setBlockData(bd, false);
+                if (itemsStr != null && !itemsStr.isEmpty() && block.getState() instanceof org.bukkit.block.Container container) {
+                    java.util.List<ItemStack> items = deserializeItemList(itemsStr);
+                    ItemStack[] arr = new ItemStack[container.getInventory().getSize()];
+                    for (int i = 0; i < Math.min(arr.length, items.size()); i++) {
+                        arr[i] = items.get(i);
+                    }
+                    container.getInventory().setContents(arr);
+                }
+            } catch (Exception ex) {
+                getLogger().warning("[Stash] Error placing block in stash " + slot + ": " + ex.getMessage());
+            }
+        }
+
+        player.sendMessage(Component.text("✅ Loaded stash #" + slot + " (" + rows.size() + " blocks) at your position!", NamedTextColor.GREEN));
     }
 
     private void registerVaultEconomy() {

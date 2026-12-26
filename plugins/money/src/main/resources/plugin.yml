@@ -41,8 +41,8 @@ commands:
     description: Pay Erpies to another player
     usage: /pay <player> <amount>
   stash:
-    description: Spawn a shulker with elytra (OP only)
-    usage: /stash
+    description: Save or load a stash (1-9) using wand points (OP only)
+    usage: /stash <1-9> | /stash set <1-9>
     permission: op
   erpies:
     description: Manage a player's Erpies (OP only)
